@@ -8,7 +8,6 @@ from flask_cors import CORS
 from werkzeug.exceptions import RequestEntityTooLarge
 import io
 import os
-import sqlite3
 import json
 import sys
 from datetime import datetime
@@ -25,6 +24,7 @@ if BASE_DIR not in sys.path:
     sys.path.append(BASE_DIR)
 from Chatbot import get_therapist_response_simple
 from medgemma_analyzer import analyze_medical_scan
+import db
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -37,57 +37,8 @@ app.config['MAX_CONTENT_LENGTH'] = 20 * 1024 * 1024  # 20MB
 UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 # ── Database Setup ────────────────────────────────────────────────────────────
-DB_FILE = os.path.join(DATABASE_DIR, 'medisimple.db')
-def init_db():
-    conn = sqlite3.connect(DB_FILE)
-    c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        first_name TEXT,
-        last_name TEXT,
-        email TEXT UNIQUE,
-        password TEXT,
-        address TEXT,
-        face_descriptor TEXT
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS medical_history (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER,
-        report_date TEXT,
-        health_score INTEGER,
-        ai_explanation TEXT,
-        metrics_json TEXT,
-        FOREIGN KEY(user_id) REFERENCES users(id)
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS user_profiles (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER UNIQUE,
-        date_of_birth TEXT,
-        height_cm REAL,
-        weight_kg REAL,
-        medical_issues TEXT,
-        allergies TEXT,
-        medications TEXT,
-        blood_group TEXT,
-        emergency_contact TEXT,
-        lifestyle_notes TEXT,
-        updated_at TEXT,
-        FOREIGN KEY(user_id) REFERENCES users(id)
-    )''')
-    # Create demo user if not exists
-    c.execute("SELECT * FROM users WHERE email='demo@medisimple.ai'")
-    if not c.fetchone():
-        c.execute("INSERT INTO users (first_name, last_name, email, password, address) VALUES (?, ?, ?, ?, ?)",
-                  ("Dr. Demo", "User", "demo@medisimple.ai", "demo1234", "123 Sample St, Wellness City"))
-    conn.commit()
-    conn.close()
-
-init_db()
-
-def get_db():
-    conn = sqlite3.connect(DB_FILE)
-    conn.row_factory = sqlite3.Row
-    return conn
+DB_FILE = db.DB_FILE
+db.init_db()
 
 def profile_row_to_json(row):
     if not row:
@@ -234,12 +185,7 @@ def upload():
 
         # Save to DB if user_id is present
         if user_id and found > 0:
-            conn = get_db()
-            c = conn.cursor()
-            c.execute("INSERT INTO medical_history (user_id, report_date, health_score, ai_explanation, metrics_json) VALUES (?, ?, ?, ?, ?)",
-                      (user_id, result["reportDate"], result["healthScore"], result["aiExplanation"], json.dumps(result["metrics"])))
-            conn.commit()
-            conn.close()
+            db.add_history(user_id, result["reportDate"], result["healthScore"], result["aiExplanation"], json.dumps(result["metrics"]))
 
 
 
@@ -286,44 +232,34 @@ def health():
 # ──────────────────────────────────────────────────────────────────────────────
 @app.route('/api/signup', methods=['POST'])
 def api_signup():
-    data = request.json
+    data = request.json or {}
     first_name = data.get('firstName')
     last_name = data.get('lastName')
     email = data.get('email')
     address = data.get('address')
     password = data.get('password')
-    face_descriptor = data.get('face_descriptor') # New!
-    
+    face_descriptor = data.get('face_descriptor')
+
     if not (email and password):
         return jsonify({"success": False, "message": "Email and password required"}), 400
-    
-    conn = get_db()
-    c = conn.cursor()
+
     try:
-        c.execute("INSERT INTO users (first_name, last_name, email, password, address, face_descriptor) VALUES (?, ?, ?, ?, ?, ?)",
-                  (first_name, last_name, email, password, address, face_descriptor))
-        conn.commit()
-        user_id = c.lastrowid
+        user_id = db.create_user(first_name, last_name, email, password, address, face_descriptor)
         return jsonify({"success": True, "user": {"id": user_id, "name": f"{first_name} {last_name}", "email": email, "address": address}})
-    except sqlite3.IntegrityError:
+    except db.DuplicateEmailError:
         return jsonify({"success": False, "message": "Email already exists"}), 400
-    finally:
-        conn.close()
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
 
 @app.route('/api/face-login', methods=['POST'])
 def api_face_login():
-    data = request.json
+    data = request.json or {}
     login_descriptor_str = data.get('face_descriptor')
-    
+
     if not login_descriptor_str:
         return jsonify({"success": False, "message": "No biometric ID provided"}), 400
-    
-    conn = get_db()
-    c = conn.cursor()
-    c.execute("SELECT * FROM users WHERE face_descriptor = ?", (login_descriptor_str,))
-    best_match = c.fetchone()
-    conn.close()
 
+    best_match = db.get_user_by_face(login_descriptor_str)
     if best_match:
         return jsonify({"success": True, "user": {
             "id": best_match['id'],
@@ -331,22 +267,17 @@ def api_face_login():
             "email": best_match['email'],
             "address": best_match['address']
         }})
-    
+
     return jsonify({"success": False, "message": "Device Biometrics not recognized"}), 401
 
 
 @app.route('/api/login', methods=['POST'])
 def api_login():
-    data = request.json
+    data = request.json or {}
     email = data.get('email')
     password = data.get('password')
-    
-    conn = get_db()
-    c = conn.cursor()
-    c.execute("SELECT * FROM users WHERE email = ? AND password = ?", (email, password))
-    user = c.fetchone()
-    conn.close()
-    
+
+    user = db.authenticate_user(email, password)
     if user:
         return jsonify({"success": True, "user": {
             "id": user['id'],
@@ -358,17 +289,11 @@ def api_login():
 
 @app.route('/api/profile/<int:user_id>', methods=['GET'])
 def get_user_profile(user_id):
-    conn = get_db()
-    c = conn.cursor()
-    c.execute("SELECT id FROM users WHERE id = ?", (user_id,))
-    user = c.fetchone()
+    user = db.get_user_by_id(user_id)
     if not user:
-        conn.close()
         return jsonify({"success": False, "message": "User not found"}), 404
 
-    c.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,))
-    row = c.fetchone()
-    conn.close()
+    row = db.get_profile(user_id)
     return jsonify({"success": True, "profile": profile_row_to_json(row)})
 
 @app.route('/api/profile/<int:user_id>', methods=['PUT'])
@@ -395,52 +320,28 @@ def upsert_user_profile(user_id):
     height_cm = to_float_or_none(height_cm)
     weight_kg = to_float_or_none(weight_kg)
 
-    conn = get_db()
-    c = conn.cursor()
-    c.execute("SELECT id FROM users WHERE id = ?", (user_id,))
-    user = c.fetchone()
+    user = db.get_user_by_id(user_id)
     if not user:
-        conn.close()
         return jsonify({"success": False, "message": "User not found"}), 404
 
     updated_at = datetime.utcnow().isoformat() + "Z"
-    c.execute("SELECT id FROM user_profiles WHERE user_id = ?", (user_id,))
-    existing = c.fetchone()
-    if existing:
-        c.execute("""
-            UPDATE user_profiles
-            SET date_of_birth = ?, height_cm = ?, weight_kg = ?, medical_issues = ?, allergies = ?,
-                medications = ?, blood_group = ?, emergency_contact = ?, lifestyle_notes = ?, updated_at = ?
-            WHERE user_id = ?
-        """, (
-            date_of_birth, height_cm, weight_kg, medical_issues, allergies,
-            medications, blood_group, emergency_contact, lifestyle_notes, updated_at, user_id
-        ))
-    else:
-        c.execute("""
-            INSERT INTO user_profiles (
-                user_id, date_of_birth, height_cm, weight_kg, medical_issues, allergies,
-                medications, blood_group, emergency_contact, lifestyle_notes, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            user_id, date_of_birth, height_cm, weight_kg, medical_issues, allergies,
-            medications, blood_group, emergency_contact, lifestyle_notes, updated_at
-        ))
-    conn.commit()
-
-    c.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,))
-    saved_row = c.fetchone()
-    conn.close()
+    saved_row = db.upsert_profile(user_id, {
+        "date_of_birth": date_of_birth,
+        "height_cm": height_cm,
+        "weight_kg": weight_kg,
+        "medical_issues": medical_issues,
+        "allergies": allergies,
+        "medications": medications,
+        "blood_group": blood_group,
+        "emergency_contact": emergency_contact,
+        "lifestyle_notes": lifestyle_notes,
+        "updated_at": updated_at,
+    })
     return jsonify({"success": True, "profile": profile_row_to_json(saved_row)})
 
 @app.route('/api/history/<int:user_id>', methods=['GET'])
 def get_user_history(user_id):
-    conn = get_db()
-    c = conn.cursor()
-    c.execute("SELECT * FROM medical_history WHERE user_id = ? ORDER BY id ASC", (user_id,))
-    rows = c.fetchall()
-    conn.close()
-    
+    rows = db.get_history(user_id, descending=False)
     history = []
     for r in rows:
         history.append({
@@ -684,34 +585,33 @@ def _build_medical_report_pdf(user_row, profile_row, history_rows):
 
 @app.route('/api/report/<user_ref>/pdf', methods=['GET'])
 def download_medical_report_pdf(user_ref):
-    conn = get_db()
-    c = conn.cursor()
-
+    user_row = None
     if str(user_ref).lower() == 'demo':
-        c.execute("SELECT * FROM users WHERE email = 'demo@medisimple.ai'")
-        user_row = c.fetchone()
-        if not user_row:
-            c.execute("SELECT * FROM users ORDER BY id ASC LIMIT 1")
-            user_row = c.fetchone()
+        user_row = db.get_demo_user()
     else:
         try:
             uid = int(user_ref)
+            user_row = db.get_user_by_id(uid)
         except ValueError:
-            conn.close()
-            return jsonify({"success": False, "message": "Invalid user ID"}), 400
-        c.execute("SELECT * FROM users WHERE id = ?", (uid,))
-        user_row = c.fetchone()
+            user_row = None
 
     if not user_row:
-        conn.close()
-        return jsonify({"success": False, "message": "User not found"}), 404
+        user_row = db.get_demo_user()
 
-    user_id = user_row["id"]
-    c.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,))
-    profile_row = c.fetchone()
-    c.execute("SELECT * FROM medical_history WHERE user_id = ? ORDER BY id DESC", (user_id,))
-    history_rows = c.fetchall()
-    conn.close()
+    if user_row:
+        user_id = user_row["id"]
+        profile_row = db.get_profile(user_id)
+        history_rows = db.get_history(user_id, descending=True)
+    else:
+        user_id = "demo"
+        user_row = {
+            "first_name": "MediSimple",
+            "last_name": "User",
+            "email": "demo@medisimple.ai",
+            "address": "N/A",
+        }
+        profile_row = None
+        history_rows = []
 
     pdf_buffer = _build_medical_report_pdf(user_row, profile_row, history_rows)
     return send_file(
