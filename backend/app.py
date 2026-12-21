@@ -233,10 +233,10 @@ def health():
 @app.route('/api/signup', methods=['POST'])
 def api_signup():
     data = request.json or {}
-    first_name = data.get('firstName')
-    last_name = data.get('lastName')
-    email = data.get('email')
-    address = data.get('address')
+    first_name = (data.get('firstName') or '').strip()
+    last_name = (data.get('lastName') or '').strip()
+    email = (data.get('email') or '').strip().lower()
+    address = (data.get('address') or '').strip()
     password = data.get('password')
     face_descriptor = data.get('face_descriptor')
 
@@ -274,7 +274,7 @@ def api_face_login():
 @app.route('/api/login', methods=['POST'])
 def api_login():
     data = request.json or {}
-    email = data.get('email')
+    email = (data.get('email') or '').strip().lower()
     password = data.get('password')
 
     user = db.authenticate_user(email, password)
