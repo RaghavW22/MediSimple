@@ -1024,7 +1024,11 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ face_descriptor: credIdHex })
         });
-        
+
+        const ctype = res.headers.get('content-type') || '';
+        if (!ctype.includes('application/json')) {
+          throw new Error(`Server returned ${res.status} (${res.statusText || 'non-JSON'}). Please wait for backend deployment.`);
+        }
         const data = await res.json();
         if (data.success) {
           saveSession(data.user);
@@ -1059,6 +1063,10 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, password }),
         });
+        const ctype = res.headers.get('content-type') || '';
+        if (!ctype.includes('application/json')) {
+          throw new Error(`Server returned ${res.status} (${res.statusText || 'non-JSON'}).`);
+        }
         const data = await res.json();
         if (data.success) {
           saveSession(data.user);
