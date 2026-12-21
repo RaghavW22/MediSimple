@@ -692,7 +692,13 @@ signupForm.addEventListener('submit', async (e) => {
       face_descriptor: faceHidden.value
     };
     
-    const res = await fetch('/api/signup', {
+    const _host = window.location.hostname;
+    const _isLocal = _host === 'localhost' || _host === '127.0.0.1' || _host === '::1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(_host);
+    const API_BASE = _isLocal
+      ? (window.location.port === '5000' ? '' : `${window.location.protocol}//${_host || 'localhost'}:5000`)
+      : (_host === 'medisimple.onrender.com' ? '' : 'https://medisimple.onrender.com');
+
+    const res = await fetch(`${API_BASE}/api/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)

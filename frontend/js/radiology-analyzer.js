@@ -11,8 +11,8 @@
     host === "::1" ||
     /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
   const API_BASE = isLocal
-    ? `${window.location.protocol}//${host}:5000`
-    : "";
+    ? (window.location.port === "5000" ? "" : `${window.location.protocol}//${host || "localhost"}:5000`)
+    : (host === "medisimple.onrender.com" ? "" : "https://medisimple.onrender.com");
 
   let selectedModality = "Auto-Detect";
   let currentFile = null;

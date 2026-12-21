@@ -119,7 +119,12 @@
     const host = window.location.hostname;
     const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
     const isPrivateIp = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host);
-    const apiBase = (isLocalHost || isPrivateIp) ? `${window.location.protocol}//${host}:5000` : window.location.origin;
+    let apiBase = 'https://medisimple.onrender.com';
+    if (isLocalHost || isPrivateIp) {
+      apiBase = `${window.location.protocol}//${host || 'localhost'}:5000`;
+    } else if (host === 'medisimple.onrender.com') {
+      apiBase = window.location.origin;
+    }
 
     // URL pointing to the user's complete medical report PDF download
     const reportUrl = `${apiBase}/api/report/${userId}/pdf`;

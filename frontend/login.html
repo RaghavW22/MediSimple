@@ -943,10 +943,16 @@
        MediSimple Auth — Unified Login Logic
        ───────────────────────────────────────────────────────── */
 
+    const _host = window.location.hostname;
+    const _isLocal = _host === 'localhost' || _host === '127.0.0.1' || _host === '::1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(_host);
+    const API_BASE = _isLocal
+      ? (window.location.port === '5000' ? '' : `${window.location.protocol}//${_host || 'localhost'}:5000`)
+      : (_host === 'medisimple.onrender.com' ? '' : 'https://medisimple.onrender.com');
+
     const CONFIG = {
       MODE: 'api',
-      API_ENDPOINT: '/api/login',
-      FACE_API_ENDPOINT: '/api/face-login',
+      API_ENDPOINT: `${API_BASE}/api/login`,
+      FACE_API_ENDPOINT: `${API_BASE}/api/face-login`,
       SESSION_KEY: 'ms_session',
     };
 

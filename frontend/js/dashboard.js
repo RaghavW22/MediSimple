@@ -7,10 +7,11 @@
     const host = window.location.hostname;
     const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
     const isPrivateIp = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host);
-    // In local/LAN development, route API calls to the local Flask server.
-    if (isLocalHost || isPrivateIp) return 'http://localhost:5000';
-    // In production, use same-origin (Render serves frontend + backend together).
-    return '';
+    if (isLocalHost || isPrivateIp) {
+      return window.location.port === '5000' ? '' : `${window.location.protocol}//${host || 'localhost'}:5000`;
+    }
+    if (host === 'medisimple.onrender.com') return '';
+    return 'https://medisimple.onrender.com';
   }
   const API_BASE = resolveApiBase();
 
