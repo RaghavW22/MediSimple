@@ -24,6 +24,7 @@ os.makedirs(DATABASE_DIR, exist_ok=True)
 if BASE_DIR not in sys.path:
     sys.path.append(BASE_DIR)
 from Chatbot import get_therapist_response_simple
+from medgemma_analyzer import analyze_medical_scan
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -719,6 +720,27 @@ def download_medical_report_pdf(user_ref):
         as_attachment=True,
         download_name=f"MediSimple_Medical_Report_{user_id}.pdf"
     )
+
+
+@app.route('/api/analyze-scan', methods=['POST'])
+def api_analyze_scan():
+    if 'scan' not in request.files:
+        return jsonify({"success": False, "message": "No image file uploaded under 'scan'."}), 400
+
+    file = request.files['scan']
+    if not file or not file.filename:
+        return jsonify({"success": False, "message": "Empty file selected."}), 400
+
+    modality_hint = request.form.get('modality', 'Auto-Detect')
+    try:
+        image_bytes = file.read()
+        if not image_bytes:
+            return jsonify({"success": False, "message": "Uploaded file is empty."}), 400
+        result = analyze_medical_scan(image_bytes, modality_hint=modality_hint)
+        return jsonify({"success": True, "analysis": result})
+    except Exception as e:
+        print(f"[app] Radiology analyzer error: {e}")
+        return jsonify({"success": False, "message": str(e)}), 500
 
 
 @app.route('/api/chat', methods=['POST'])
