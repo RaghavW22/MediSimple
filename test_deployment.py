@@ -1,5 +1,8 @@
 """Run python -m unittest from the repository root. Never load live credentials."""
 import io
+import json
+import requests
+from PIL import Image
 import os
 from pathlib import Path
 import sys
@@ -68,3 +71,55 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(c.post(report+"/pdf", data={"token": token}).status_code, 200)
         self.assertEqual(c.post(report+"/pdf", data={"token": "bad"}).status_code, 401)
         self.assertEqual(c.post("/upload", data={"file": (io.BytesIO(b"bad"), "bad.pdf")}).status_code, 422)
+
+    @staticmethod
+    def scan_response(status):
+        result = {"overallStatus": "attention", "headline": "Test", "simpleExplanation": "Test image"}
+        response = requests.Response()
+        response.status_code = status
+        response._content = json.dumps({
+            "candidates": [{"content": {"parts": [{"text": json.dumps(result)}]}}]
+        }).encode()
+        return response
+
+    def upload_scan(self):
+        image = io.BytesIO()
+        Image.new("RGB", (20, 20)).save(image, "PNG")
+        image.seek(0)
+        return self.app.test_client().post("/api/analyze-scan", data={"scan": (image, "test.png")})
+
+    @patch.dict(os.environ, GEMINI_API_KEY="test", GEMINI_MODEL="primary", GEMINI_BACKUP_MODEL="backup",
+                MEDGEMMA_ENDPOINT_URL="https://old.trycloudflare.com/v1/chat/completions")
+    @patch("medgemma_analyzer.time.sleep")
+    @patch("medgemma_analyzer.requests.post")
+    def test_scan_failover(self, post, sleep):
+        post.side_effect = [self.scan_response(code) for code in (503, 503, 200)]
+        response = self.upload_scan()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("backup", response.json["analysis"]["modelEngine"])
+        self.assertEqual(post.call_count, 3)
+        sleep.assert_called_once()
+        for call, model in zip(post.call_args_list, ("primary", "primary", "backup")):
+            self.assertIn("/models/" + model + ":generateContent", call.args[0])
+            self.assertNotIn("key=", call.args[0])
+
+    @patch.dict(os.environ, GEMINI_API_KEY="test", GEMINI_MODEL="primary", GEMINI_BACKUP_MODEL="backup",
+                MEDGEMMA_ENDPOINT_URL="")
+    @patch("medgemma_analyzer.time.sleep")
+    @patch("medgemma_analyzer.requests.post")
+    def test_scan_errors(self, post, sleep):
+        invalid = self.app.test_client().post("/api/analyze-scan", data={"scan": (io.BytesIO(b"bad"), "scan.jpg")})
+        self.assertEqual(invalid.json["code"], "invalid_image")
+        post.assert_not_called()
+        post.return_value = self.scan_response(429)
+        post.return_value.headers["Retry-After"] = "60"
+        response = self.upload_scan()
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json["code"], "rate_limit")
+        sleep.assert_not_called()
+        self.assertEqual(post.call_count, 2)
+        post.return_value = self.scan_response(503)
+        response = self.upload_scan()
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json["code"], "unavailable")
+        self.assertEqual(sleep.call_count, 2)

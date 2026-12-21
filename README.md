@@ -11,6 +11,6 @@ Use the existing MediSimple Python web service connected to main, with the repos
 
 For a new Supabase project run supabase_schema.sql once. Set SUPABASE_URL and SUPABASE_KEY on the server, using the backend service role key. Set a separate random SECRET_KEY for sessions. Existing deployments without it derive a signing secret from SUPABASE_KEY. Rotating either active signing secret invalidates sessions and report links. SQLite is for local use only.
 
-Configure GROQ_API_KEY and GROQ_MODEL for chat. For scans use MEDGEMMA_ENDPOINT_URL with MEDGEMMA_MODEL and optional HF_TOKEN, or GEMINI_API_KEY and GEMINI_MODEL for fallback. Keep credentials out of Git and the browser. Review third-party processing and retention before using patient data.
+Configure GROQ_API_KEY and GROQ_MODEL for chat. Set GEMINI_API_KEY for scans. GEMINI_MODEL defaults to gemini-3.5-flash-lite and GEMINI_BACKUP_MODEL defaults to gemini-3.1-flash-lite. Set the backup to an empty string to disable it. Each model can retry once for temporary errors. Optional MedGemma takes precedence only when MEDGEMMA_ENDPOINT_URL points to a trusted HTTPS chat completions endpoint. Temporary trycloudflare.com addresses are skipped. Configure MEDGEMMA_MODEL and HF_TOKEN as needed. Keep credentials out of Git and the browser. Review third-party processing and retention before using patient data.
 
 Sign in again after upgrading. Legacy passwords are hashed on successful sign-in. Report QR codes grant access for five minutes, even after logout. Use synthetic data for deployment checks.

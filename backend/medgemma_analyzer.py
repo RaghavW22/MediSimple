@@ -1,4 +1,9 @@
 import base64
+import logging
+import random
+import time
+from functools import partial
+from urllib.parse import urlparse
 import io
 import json
 import os
@@ -8,6 +13,7 @@ from PIL import Image, ImageStat
 from dotenv import load_dotenv
 
 load_dotenv()
+log = logging.getLogger(__name__)
 
 
 def _prepare_image(image_bytes):
@@ -15,7 +21,9 @@ def _prepare_image(image_bytes):
     img = Image.open(io.BytesIO(image_bytes))
     orig_w, orig_h = img.size
     if orig_w * orig_h > 16000000:
-        raise ValueError("Image too large")
+        raise ScanError("image_size", "Image exceeds 16 megapixels. Export a smaller copy.", 413)
+    if img.format not in ("JPEG", "PNG", "WEBP"):
+        raise ScanError("image_format", "Unsupported format. Export the scan as PNG, JPEG or WebP.", 415)
     orig_mode = img.mode
 
     rgb = img.convert("RGB")
@@ -70,7 +78,7 @@ def _extract_json_block(text):
 
 def _build_prompts(modality_hint):
     system_prompt = (
-        "You are MedGemma, a compassionate medical imaging AI assistant that helps patients understand "
+        "You are a compassionate medical imaging AI assistant that helps patients understand "
         "X-Ray and CT scan images in clear, simple, reassuring language. "
         "You are NOT diagnosing or replacing a doctor; you explain visible structures, note if anything "
         "looks unusual or needs a radiologist's review, and output ONLY valid JSON matching the requested schema."
@@ -101,7 +109,7 @@ def _build_prompts(modality_hint):
     return system_prompt, user_prompt
 
 
-def _call_medgemma_endpoint(medgemma_url, hf_token, model, system_prompt, user_prompt, b64_img):
+def _call_medgemma_endpoint(medgemma_url, hf_token, model, system_prompt, user_prompt, b64_img, timeout):
     headers = {"Content-Type": "application/json"}
     if hf_token:
         headers["Authorization"] = f"Bearer {hf_token}"
@@ -121,17 +129,13 @@ def _call_medgemma_endpoint(medgemma_url, hf_token, model, system_prompt, user_p
         "max_tokens": 900,
         "temperature": 0.3,
     }
-    resp = requests.post(medgemma_url, headers=headers, json=payload, timeout=60)
-    if resp.status_code != 200:
-        raise Exception(f"MedGemma Endpoint Error {resp.status_code}: {resp.text}")
-    raw_content = (resp.json()["choices"][0]["message"].get("content") or "").strip()
-    if not raw_content:
-        raise Exception("MedGemma endpoint returned an empty response.")
-    return raw_content
+    resp = requests.post(medgemma_url, headers=headers, json=payload, timeout=timeout, allow_redirects=False)
+    resp.raise_for_status()
+    return resp.json()["choices"][0]["message"]["content"]
 
 
-def _call_gemini_vision(api_key, model, system_prompt, user_prompt, b64_img):
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+def _call_gemini_vision(api_key, model, system_prompt, user_prompt, b64_img, timeout):
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     payload = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": [
@@ -144,61 +148,109 @@ def _call_gemini_vision(api_key, model, system_prompt, user_prompt, b64_img):
         ],
         "generationConfig": {
             "temperature": 0.3,
-            "maxOutputTokens": 900,
+            "maxOutputTokens": 3072,
             "responseMimeType": "application/json",
         },
     }
-    resp = requests.post(url, json=payload, timeout=45)
-    if resp.status_code != 200:
-        raise Exception(f"Gemini Vision API Error {resp.status_code}: {resp.text}")
-
+    resp = requests.post(url, headers={"x-goog-api-key": api_key}, json=payload,
+                         timeout=timeout, allow_redirects=False)
+    resp.raise_for_status()
     data = resp.json()
-    try:
-        raw_content = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-    except (KeyError, IndexError) as e:
-        raise Exception(f"Unexpected Gemini response format: {data}") from e
-    if not raw_content:
-        raise Exception("Gemini Vision returned an empty response.")
-    return raw_content
+    if data.get("promptFeedback", {}).get("blockReason"):
+        raise ScanError("blocked", "The AI could not process this request. No analysis is available.", 422)
+    candidate = data["candidates"][0]
+    if candidate.get("finishReason") in ("SAFETY", "PROHIBITED_CONTENT", "IMAGE_SAFETY"):
+        raise ScanError("blocked", "The AI could not process this request. No analysis is available.", 422)
+    return "".join(part["text"] for part in candidate["content"]["parts"] if not part.get("thought"))
+
+
+class ScanError(Exception):
+    def __init__(self, code, message, status=503):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+def _validated_result(text):
+    result = _extract_json_block(text)
+    if not isinstance(result, dict) or result.get("overallStatus") not in ("normal", "attention", "urgent"):
+        raise ValueError("Invalid scan result")
+    for key in ("headline", "simpleExplanation"):
+        if not isinstance(result.get(key), str) or not result[key].strip():
+            raise ValueError("Missing explanation")
+    for key, item_type in (("findings", dict), ("regions", dict), ("nextSteps", str)):
+        items = result.setdefault(key, [])
+        if not isinstance(items, list) or not all(isinstance(i, item_type) for i in items):
+            raise ValueError("Malformed scan details")
+    return result
+
+
+def _providers():
+    endpoint = os.getenv("MEDGEMMA_ENDPOINT_URL", "").strip()
+    # Never send production images to temporary quick tunnels.
+    host = urlparse(endpoint).hostname or ""
+    if endpoint and host.endswith(".trycloudflare.com"):
+        log.warning("Skipping temporary MedGemma tunnel")
+    elif endpoint and endpoint.startswith("https://") and host:
+        model = os.getenv("MEDGEMMA_MODEL") or "google/medgemma-4b-it"
+        yield "MedGemma", model, partial(_call_medgemma_endpoint, endpoint, os.getenv("HF_TOKEN"), model)
+
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if key:
+        primary = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.5-flash-lite"
+        backup = os.getenv("GEMINI_BACKUP_MODEL", "gemini-3.1-flash-lite").strip()
+        for model in dict.fromkeys([primary, backup]):
+            if model:
+                yield "Gemini Vision", model, partial(_call_gemini_vision, key, model)
 
 
 def analyze_medical_scan(image_bytes, modality_hint="Auto-Detect"):
-    """
-    Analyze an X-Ray or CT scan image using Google MedGemma (when MEDGEMMA_ENDPOINT_URL
-    is online), with automatic fallback to Google Gemini Vision (GEMINI_API_KEY).
-    """
-    b64_img, image_stats = _prepare_image(image_bytes)
-    system_prompt, user_prompt = _build_prompts(modality_hint)
+    try:
+        b64_img, stats = _prepare_image(image_bytes)
+    except (OSError, ValueError, Image.DecompressionBombError, SyntaxError):
+        raise ScanError("invalid_image", "Cannot read this image. Export it as PNG, JPEG or WebP and try again.", 422) from None
 
-    medgemma_url = os.environ.get("MEDGEMMA_ENDPOINT_URL", "").strip()
-    hf_token = os.environ.get("HF_TOKEN", "").strip()
-    medgemma_model = os.environ.get("MEDGEMMA_MODEL", "google/medgemma-4b-it")
+    prompts = _build_prompts(modality_hint)
+    last = "configuration"
+    deadline = time.monotonic() + 75
+    for provider, model, call in _providers():
+        for attempt in range(2):
+            remaining = deadline - time.monotonic()
+            if remaining < 3:
+                raise ScanError("timeout", "The scan service timed out. Please try again later.", 504)
+            delay = 1 + random.random()
+            try:
+                content = call(*prompts, b64_img, timeout=(3, min(20, remaining - 2)))
+                result = _validated_result(content)
+                result.update(modelEngine=f"Google {provider} ({model})", imageStats=stats)
+                return result
+            except requests.HTTPError as exc:
+                status = exc.response.status_code
+                last = status
+                retry = status in (408, 429, 500, 502, 503, 504)
+                wait = exc.response.headers.get("Retry-After")
+                if wait:
+                    if wait.isdecimal() and len(wait) < 4:
+                        delay = max(delay, int(wait))
+                    else:
+                        retry = False
+            except requests.RequestException as exc:
+                last = "timeout" if isinstance(exc, requests.Timeout) else "connection"
+                retry = isinstance(exc, requests.ConnectionError)
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                last, retry = "invalid_response", False
 
-    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    gemini_model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+            log.warning("Scan provider=%s model=%s attempt=%d failure=%s", provider, model, attempt + 1, last)
+            if attempt or not retry or delay > 4 or deadline - time.monotonic() < 25:
+                break
+            time.sleep(delay)
 
-    raw_content = None
-    engine_label = None
-    medgemma_err = None
-
-    if medgemma_url:
-        try:
-            raw_content = _call_medgemma_endpoint(
-                medgemma_url, hf_token, medgemma_model, system_prompt, user_prompt, b64_img
-            )
-            engine_label = f"Google MedGemma ({medgemma_model})"
-        except Exception as exc:
-            medgemma_err = exc
-            print(f"[medgemma_analyzer] MedGemma endpoint unavailable, falling back to Gemini...")
-
-    if raw_content is None:
-        if not gemini_key:
-            detail = f" MedGemma error: {medgemma_err}." if medgemma_err else ""
-            raise Exception(f"GEMINI_API_KEY is not configured for fallback.{detail}")
-        raw_content = _call_gemini_vision(gemini_key, gemini_model, system_prompt, user_prompt, b64_img)
-        engine_label = f"Google Gemini Vision ({gemini_model})"
-
-    parsed = _extract_json_block(raw_content)
-    parsed["modelEngine"] = engine_label
-    parsed["imageStats"] = image_stats
-    return parsed
+    if last == 429:
+        raise ScanError("rate_limit", "The scan service has reached its request limit. Please try again later.", 429)
+    if last in ("configuration", 401, 403, 404):
+        raise ScanError("configuration", "The scan service needs administrator attention. Please contact support.")
+    if last in ("timeout", 408, 504):
+        raise ScanError("timeout", "The scan service timed out. Please try again later.", 504)
+    if last == "invalid_response":
+        raise ScanError("invalid_response", "The AI returned an incomplete result. Please retry the analysis.", 502)
+    raise ScanError("unavailable", "The scan service is temporarily unavailable. Please try again in a few minutes.")

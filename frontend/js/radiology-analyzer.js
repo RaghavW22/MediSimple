@@ -103,7 +103,7 @@
           labels: findings.map((f) => f.region || "Region"),
           datasets: [{
             label: "Region Clarity / Health Score",
-            data: findings.map((f) => Number(f.score) || 80),
+            data: findings.map((f) => Number(f.score) || 0),
             backgroundColor: findings.map((f) => statusMeta(f.status).color),
             borderRadius: 6
           }]
@@ -144,7 +144,7 @@
     };
 
     setTxt("radModalityTag", `${analysis.modality || "Scan"} • ${analysis.bodyPart || "General"}`);
-    setTxt("radConfidenceText", `${analysis.confidence || 85}% Confidence`);
+    setTxt("radConfidenceText", Number.isFinite(analysis.confidence) ? analysis.confidence + "% AI confidence" : "");
     setTxt("radHeadline", analysis.headline || "Scan Analysis Complete");
     setTxt("radSimpleExplanation", analysis.simpleExplanation || "");
 
@@ -162,11 +162,13 @@
         card.style.cssText = "padding:12px 14px;border-radius:12px;border:1px solid var(--border,#e2e8f0);background:var(--off-white,#f8fafc);";
         card.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <strong style="font-size:13.5px;color:var(--text-main,#0f172a);">${f.region || "Region"}</strong>
+            <strong style="font-size:13.5px;color:var(--text-main,#0f172a);"></strong>
             <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;color:${fm.color};background:${fm.bg};">${fm.label}</span>
           </div>
-          <p style="margin:0;font-size:13px;color:var(--text-secondary,#475569);line-height:1.45;">${f.explanation || ""}</p>
+          <p style="margin:0;font-size:13px;color:var(--text-secondary,#475569);line-height:1.45;"></p>
         `;
+        card.querySelector("strong").textContent = f.region || "Region";
+        card.querySelector("p").textContent = f.explanation || "";
         findingsWrap.appendChild(card);
       });
     }
@@ -187,15 +189,17 @@
 
   async function runScanAnalysis() {
     if (!currentFile) return;
+    const submittedFile = currentFile;
+    document.getElementById("radResultsPanel").style.display = "none";
     const btn = document.getElementById("radAnalyzeBtn");
     const status = document.getElementById("radUploadStatus");
     if (btn) {
       btn.disabled = true;
-      btn.textContent = "🧠 MedGemma Analyzing Scan...";
+      btn.textContent = "🧠  Analyzing scan...";
     }
     if (status) {
       status.style.color = "#2563eb";
-      status.textContent = "Running MedGemma multimodal vision analysis...";
+      status.textContent = "Analyzing your scan. If the service is busy, we’ll retry automatically.";
     }
 
     try {
@@ -204,25 +208,31 @@
       form.append("modality", selectedModality);
 
       const res = await fetch(`${API_BASE}/api/analyze-scan`, { method: "POST", body: form });
+      if (currentFile !== submittedFile) return;
+      if (!res.headers.get("content-type")?.includes("application/json")) {
+        throw new Error(res.status === 413 ? "Image exceeds the upload limit." : "Scan service unreachable. Try again later.");
+      }
       const data = await res.json();
+      if (currentFile !== submittedFile) return;
       if (data.success && data.analysis) {
         if (status) {
           status.style.color = "#16a34a";
-          status.textContent = "✓ Analysis complete!";
+          status.textContent = "✓ Analysis complete using " + data.analysis.modelEngine;
         }
         renderResults(data.analysis);
       } else {
-        throw new Error(data.message || "Analysis failed.");
+        throw new Error(data.message || data.error || "Analysis failed.");
       }
     } catch (err) {
+      if (currentFile !== submittedFile) return;
       if (status) {
         status.style.color = "#dc2626";
         status.textContent = "✗ " + err.message;
       }
     } finally {
-      if (btn) {
+      if (btn && currentFile === submittedFile) {
         btn.disabled = false;
-        btn.textContent = "🔬 Analyze with MedGemma";
+        btn.textContent = "🔬 Analyze scan";
       }
     }
   }
@@ -230,12 +240,21 @@
   function loadScanFile(file) {
     if (!file) return;
     currentFile = file;
+    currentImg = null;
+    document.getElementById("radResultsPanel").style.display = "none";
+    document.getElementById("radViewerWrap").style.display = "none";
+    document.getElementById("radUploadStatus").textContent = "";
+    document.getElementById("radAnalyzeBtn").disabled = true;
     lastAnalysis = null;
 
     const reader = new FileReader();
     reader.onload = (e) => {
       const img = new Image();
+      img.onerror = () => {
+        if (currentFile === file) document.getElementById("radUploadStatus").textContent = "Cannot open this file. Export a PNG, JPEG or WebP image.";
+      };
       img.onload = () => {
+        if (currentFile !== file) return;
         currentImg = img;
         const viewer = document.getElementById("radViewerWrap");
         if (viewer) viewer.style.display = "block";

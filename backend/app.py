@@ -27,7 +27,7 @@ os.makedirs(DATABASE_DIR, exist_ok=True)
 if BASE_DIR not in sys.path:
     sys.path.append(BASE_DIR)
 from Chatbot import get_therapist_response_simple
-from medgemma_analyzer import analyze_medical_scan
+from medgemma_analyzer import ScanError, analyze_medical_scan
 import db
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -619,8 +619,11 @@ def api_analyze_scan():
             return jsonify({"success": False, "message": "Uploaded file is empty."}), 400
         result = analyze_medical_scan(image_bytes, modality_hint=modality_hint)
         return jsonify({"success": True, "analysis": result})
-    except Exception:
-        return jsonify(success=False, message="Scan analysis unavailable. Check the image and try again."), 502
+    except ScanError as exc:
+        return jsonify(success=False, code=exc.code, message=str(exc)), exc.status
+    except Exception as exc:
+        app.logger.error("Scan processing failure: %s", type(exc).__name__)
+        return jsonify(success=False, code="internal", message="Scan processing failed on the server. Please contact support."), 500
 
 
 @app.route('/api/chat', methods=['POST'])
