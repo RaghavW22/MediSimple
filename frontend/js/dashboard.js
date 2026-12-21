@@ -497,6 +497,8 @@
     if (!currentUser || !currentUser.id) return;
     try {
       const res = await fetch(`${API_BASE}/api/profile/${currentUser.id}`);
+      const ctype = res.headers.get('content-type') || '';
+      if (!res.ok || !ctype.includes('application/json')) return;
       const json = await res.json();
       if (json.success && json.profile) {
         currentProfile = json.profile;

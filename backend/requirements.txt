@@ -11,4 +11,5 @@ pdfplumber==0.10.3       # text + table extraction from PDFs
 
 # ── Utilities ──
 gunicorn==21.2.0         # production WSGI server (Linux/Mac only)
-requests==2.31.0         # HTTP client for HuggingFace inference API
+requests==2.31.0         # HTTP client for inference APIs
+fpdf2==2.9.0             # PDF report generation
