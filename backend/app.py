@@ -3,14 +3,16 @@
 # Accepts PDF uploads, runs pdfplumber text extraction + multi-strategy regex NER,
 # and returns structured metric data to the dashboard.
 
-from flask import Flask, request, jsonify, send_from_directory
+from flask import Flask, request, jsonify, send_from_directory, send_file
 from flask_cors import CORS
 from werkzeug.exceptions import RequestEntityTooLarge
+import io
 import os
 import sqlite3
 import json
 import sys
 from datetime import datetime
+from fpdf import FPDF
 from ner_extractor import extract_metrics_from_pdf
 
 # ── Resolve absolute paths ──────────────────────────────────────────────────────────
@@ -451,6 +453,274 @@ def get_user_history(user_id):
 
 
 
+def _pdf_safe(value):
+    """Normalize text to Latin-1 for standard PDF core fonts."""
+    text = str(value or "")
+    for src, dst in (("\u2014", "-"), ("\u2013", "-"), ("\u2018", "'"), ("\u2019", "'"), ("\u201c", '"'), ("\u201d", '"'), ("\u2022", "*")):
+        text = text.replace(src, dst)
+    return text.encode("latin-1", errors="ignore").decode("latin-1")
+
+
+class MediSimplePDF(FPDF):
+    def footer(self):
+        self.set_y(-14)
+        self.set_draw_color(226, 232, 240)
+        self.line(self.l_margin, self.get_y(), self.w - self.r_margin, self.get_y())
+        self.ln(2)
+        self.set_font("Helvetica", "", 8)
+        self.set_text_color(100, 116, 139)
+        self.cell(self.epw * 0.7, 5, "MediSimple AI Medical Report  |  Confidential Patient Record", align="L")
+        self.cell(self.epw * 0.3, 5, f"Page {self.page_no()} of {{nb}}", align="R")
+
+
+def _status_color(status):
+    s = str(status or "").strip().lower()
+    if s == "normal":
+        return (22, 163, 74)
+    if s == "borderline":
+        return (217, 119, 6)
+    if s in ("high", "low"):
+        return (220, 38, 38)
+    return (71, 85, 105)
+
+
+def _score_color(score):
+    try:
+        val = int(score)
+    except (TypeError, ValueError):
+        return (71, 85, 105)
+    if val >= 80:
+        return (22, 163, 74)
+    if val >= 60:
+        return (217, 119, 6)
+    return (220, 38, 38)
+
+
+def _build_medical_report_pdf(user_row, profile_row, history_rows):
+    pdf = MediSimplePDF()
+    pdf.alias_nb_pages()
+    pdf.set_auto_page_break(auto=True, margin=18)
+    pdf.add_page()
+    page_w = pdf.epw
+
+    # ── Top Branded Banner ──
+    banner_y = pdf.get_y()
+    pdf.set_fill_color(15, 23, 42)  # #0F172A
+    pdf.rect(0, 0, pdf.w, 34, style="F")
+    pdf.set_fill_color(14, 165, 233)  # #0EA5E9 accent stripe
+    pdf.rect(0, 34, pdf.w, 2, style="F")
+
+    pdf.set_y(8)
+    pdf.set_x(pdf.l_margin)
+    pdf.set_font("Helvetica", "B", 20)
+    pdf.set_text_color(255, 255, 255)
+    pdf.cell(page_w * 0.65, 9, "MediSimple")
+    pdf.set_font("Helvetica", "", 9)
+    pdf.set_text_color(148, 163, 184)
+    pdf.cell(page_w * 0.35, 9, f"Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}", align="R", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_x(pdf.l_margin)
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.set_text_color(56, 189, 248)
+    pdf.cell(page_w, 6, "DIGITAL HEALTH PASS  |  COMPLETE MEDICAL REPORT", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_y(max(42, banner_y + 32))
+    pdf.set_text_color(15, 23, 42)
+
+    # ── Patient Profile Card ──
+    full_name = f"{user_row['first_name'] or ''} {user_row['last_name'] or ''}".strip() or "MediSimple User"
+    dob = (profile_row["date_of_birth"] or "N/A") if profile_row else "N/A"
+    blood = (profile_row["blood_group"] or "N/A") if profile_row else "N/A"
+    height = f"{profile_row['height_cm']} cm" if (profile_row and profile_row["height_cm"] is not None) else "N/A"
+    weight = f"{profile_row['weight_kg']} kg" if (profile_row and profile_row["weight_kg"] is not None) else "N/A"
+    emergency = (profile_row["emergency_contact"] or "N/A") if profile_row else "N/A"
+    issues = (profile_row["medical_issues"] or "None reported") if profile_row else "None reported"
+    allergies = (profile_row["allergies"] or "None reported") if profile_row else "None reported"
+    meds = (profile_row["medications"] or "None reported") if profile_row else "None reported"
+    lifestyle = (profile_row["lifestyle_notes"] or "N/A") if profile_row else "N/A"
+
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(30, 41, 59)
+    pdf.cell(page_w, 7, "PATIENT PROFILE", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(1)
+
+    card_start_y = pdf.get_y()
+    pdf.set_fill_color(248, 250, 252)
+    pdf.set_draw_color(226, 232, 240)
+    pairs = [
+        ("Patient Name", full_name, "Email", user_row["email"] or "N/A"),
+        ("Date of Birth", dob, "Blood Group", blood),
+        ("Height / Weight", f"{height} / {weight}", "Emergency Contact", emergency),
+    ]
+    for l1, v1, l2, v2 in pairs:
+        pdf.set_x(pdf.l_margin + 3)
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_text_color(100, 116, 139)
+        pdf.cell(30, 6, _pdf_safe(f"{l1}:"), fill=True)
+        pdf.set_font("Helvetica", "", 9.5)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(page_w * 0.5 - 33, 6, _pdf_safe(v1)[:34], fill=True)
+
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_text_color(100, 116, 139)
+        pdf.cell(34, 6, _pdf_safe(f"{l2}:"), fill=True)
+        pdf.set_font("Helvetica", "", 9.5)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(page_w * 0.5 - 34, 6, _pdf_safe(v2)[:34], fill=True, new_x="LMARGIN", new_y="NEXT")
+
+    full_rows = [
+        ("Address", user_row["address"] or "N/A"),
+        ("Medical Conditions", issues),
+        ("Allergies", allergies),
+        ("Current Medications", meds),
+        ("Lifestyle Notes", lifestyle),
+    ]
+    for label, val in full_rows:
+        pdf.set_x(pdf.l_margin + 3)
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_text_color(100, 116, 139)
+        pdf.cell(36, 6, _pdf_safe(f"{label}:"), fill=True)
+        pdf.set_font("Helvetica", "", 9.5)
+        pdf.set_text_color(15, 23, 42)
+        pdf.multi_cell(page_w - 39, 6, _pdf_safe(val), fill=True, new_x="LMARGIN", new_y="NEXT")
+
+    card_end_y = pdf.get_y()
+    pdf.set_fill_color(37, 99, 235)
+    pdf.rect(pdf.l_margin, card_start_y, 2, card_end_y - card_start_y, style="F")
+    pdf.ln(6)
+
+    # ── Reports ──
+    reports = []
+    for r in history_rows:
+        reports.append({
+            "reportDate": r["report_date"],
+            "healthScore": r["health_score"],
+            "aiExplanation": r["ai_explanation"],
+            "metrics": json.loads(r["metrics_json"] or "[]"),
+        })
+    if not reports:
+        reports.append({
+            "reportDate": DUMMY_ANALYSIS["reportDate"],
+            "healthScore": DUMMY_ANALYSIS["healthScore"],
+            "aiExplanation": DUMMY_ANALYSIS["aiExplanation"],
+            "metrics": DUMMY_ANALYSIS["metrics"],
+        })
+
+    for idx, rep in enumerate(reports, start=1):
+        if pdf.get_y() > 235:
+            pdf.add_page()
+
+        pdf.set_x(pdf.l_margin)
+        pdf.set_fill_color(239, 246, 255)
+        pdf.set_font("Helvetica", "B", 11.5)
+        pdf.set_text_color(15, 23, 42)
+        rep_title = _pdf_safe(f"  Report #{idx}  -  {rep.get('reportDate', 'N/A')}")
+        pdf.cell(page_w * 0.72, 9, rep_title, fill=True)
+
+        score = rep.get("healthScore", "N/A")
+        sr, sg, sb = _score_color(score)
+        pdf.set_fill_color(sr, sg, sb)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(page_w * 0.28, 9, _pdf_safe(f"Health Score: {score}/100"), fill=True, align="C", new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(2)
+
+        if rep.get("aiExplanation"):
+            sum_y = pdf.get_y()
+            pdf.set_x(pdf.l_margin + 3)
+            pdf.set_fill_color(248, 250, 252)
+            pdf.set_font("Helvetica", "B", 9.5)
+            pdf.set_text_color(37, 99, 235)
+            pdf.cell(page_w - 3, 6, "AI Clinical Summary", fill=True, new_x="LMARGIN", new_y="NEXT")
+            pdf.set_x(pdf.l_margin + 3)
+            pdf.set_font("Helvetica", "", 9.5)
+            pdf.set_text_color(51, 65, 85)
+            pdf.multi_cell(page_w - 3, 5.5, _pdf_safe(rep["aiExplanation"]), fill=True, new_x="LMARGIN", new_y="NEXT")
+            sum_end_y = pdf.get_y()
+            pdf.set_fill_color(14, 165, 233)
+            pdf.rect(pdf.l_margin, sum_y, 1.8, sum_end_y - sum_y, style="F")
+            pdf.ln(3)
+
+        col_w = [page_w * 0.28, page_w * 0.20, page_w * 0.32, page_w * 0.20]
+        pdf.set_x(pdf.l_margin)
+        pdf.set_fill_color(30, 41, 59)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 9.5)
+        pdf.cell(col_w[0], 8, "  Metric", fill=True)
+        pdf.cell(col_w[1], 8, "Value", fill=True)
+        pdf.cell(col_w[2], 8, "Reference Range", fill=True)
+        pdf.cell(col_w[3], 8, "Status", fill=True, align="C", new_x="LMARGIN", new_y="NEXT")
+
+        pdf.set_draw_color(226, 232, 240)
+        for m_idx, m in enumerate(rep.get("metrics", [])):
+            pdf.set_x(pdf.l_margin)
+            if m_idx % 2 == 0:
+                pdf.set_fill_color(255, 255, 255)
+            else:
+                pdf.set_fill_color(248, 250, 252)
+
+            val_str = f"{m.get('value', 'N/A')} {m.get('unit', '')}".strip()
+            status_raw = str(m.get("status", "")).upper()
+
+            pdf.set_font("Helvetica", "B", 9)
+            pdf.set_text_color(15, 23, 42)
+            pdf.cell(col_w[0], 7, _pdf_safe(f"  {m.get('name', '')}")[:28], border="B", fill=True)
+
+            pdf.set_font("Helvetica", "", 9)
+            pdf.cell(col_w[1], 7, _pdf_safe(val_str)[:20], border="B", fill=True)
+            pdf.set_text_color(100, 116, 139)
+            pdf.cell(col_w[2], 7, _pdf_safe(m.get("range", ""))[:32], border="B", fill=True)
+
+            r_c, g_c, b_c = _status_color(status_raw)
+            pdf.set_font("Helvetica", "B", 8.5)
+            pdf.set_text_color(r_c, g_c, b_c)
+            pdf.cell(col_w[3], 7, _pdf_safe(status_raw)[:14], border="B", fill=True, align="C", new_x="LMARGIN", new_y="NEXT")
+
+        pdf.ln(7)
+
+    return io.BytesIO(bytes(pdf.output()))
+
+
+@app.route('/api/report/<user_ref>/pdf', methods=['GET'])
+def download_medical_report_pdf(user_ref):
+    conn = get_db()
+    c = conn.cursor()
+
+    if str(user_ref).lower() == 'demo':
+        c.execute("SELECT * FROM users WHERE email = 'demo@medisimple.ai'")
+        user_row = c.fetchone()
+        if not user_row:
+            c.execute("SELECT * FROM users ORDER BY id ASC LIMIT 1")
+            user_row = c.fetchone()
+    else:
+        try:
+            uid = int(user_ref)
+        except ValueError:
+            conn.close()
+            return jsonify({"success": False, "message": "Invalid user ID"}), 400
+        c.execute("SELECT * FROM users WHERE id = ?", (uid,))
+        user_row = c.fetchone()
+
+    if not user_row:
+        conn.close()
+        return jsonify({"success": False, "message": "User not found"}), 404
+
+    user_id = user_row["id"]
+    c.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,))
+    profile_row = c.fetchone()
+    c.execute("SELECT * FROM medical_history WHERE user_id = ? ORDER BY id DESC", (user_id,))
+    history_rows = c.fetchall()
+    conn.close()
+
+    pdf_buffer = _build_medical_report_pdf(user_row, profile_row, history_rows)
+    return send_file(
+        pdf_buffer,
+        mimetype='application/pdf',
+        as_attachment=True,
+        download_name=f"MediSimple_Medical_Report_{user_id}.pdf"
+    )
+
+
 @app.route('/api/chat', methods=['POST'])
 def api_chat():
     data = request.json
@@ -480,4 +750,4 @@ if __name__ == '__main__':
     print(f"[app] Serving static files from: {FRONTEND_DIR}")
     print(f"[app] Database: {DB_FILE}")
     print(f"[app] Upload folder: {UPLOAD_FOLDER}")
-    app.run(debug=True, port=5000)
+    app.run(debug=True, host='0.0.0.0', port=5000)

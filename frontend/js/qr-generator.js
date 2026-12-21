@@ -94,7 +94,8 @@
         <h3>Digital Health Pass</h3>
       </div>
       <div class="qr-canvas-wrap" id="qr-target"></div>
-      <p class="qr-subtext">Scan to securely view your complete medical history on any device.</p>
+      <p class="qr-subtext">Scan to download your complete medical report as a PDF.</p>
+      <a id="qr-download-link" href="#" style="margin-top:10px;font-size:13px;font-weight:600;color:var(--accent, #2563eb);text-decoration:none;">⬇️ Download Complete Report (PDF)</a>
     `;
 
     // Place it after the AI section if it exists, otherwise in a reasonable spot
@@ -115,8 +116,14 @@
       } catch (e) {}
     }
 
-    // URL pointing to the user's data (simulated based on requirements)
-    const reportUrl = `${window.location.origin}/api/history/${userId}`;
+    // URL pointing to the user's complete medical report PDF download
+    const reportUrl = `${window.location.origin}/api/report/${userId}/pdf`;
+
+    const dlLink = document.getElementById("qr-download-link");
+    if (dlLink) {
+      dlLink.href = reportUrl;
+      dlLink.setAttribute("download", `MediSimple_Medical_Report_${userId}.pdf`);
+    }
     
     loadLibrary(() => {
       const target = document.getElementById("qr-target");

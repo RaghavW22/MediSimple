@@ -585,7 +585,10 @@
     const dbSec = document.getElementById('chartsSection');
     if (dbSec) dbSec.style.display = 'block';
 
-    const labels = historyList.map((h, i) => h.reportDate || `Report ${i + 1}`);
+    const labels = historyList.map((h, i) => {
+      const dateStr = (h.reportDate || '').trim();
+      return dateStr ? `Report ${i + 1} (${dateStr})` : `Report ${i + 1}`;
+    });
     const healthScores = historyList.map(h => h.healthScore || 0);
 
     const metricsData = {};
@@ -657,7 +660,23 @@
               beginAtZero: title === 'Health Score Trend',
               grid: { color: 'rgba(0,0,0,0.04)' }
             },
-            x: { grid: { display: false } }
+            x: {
+              grid: { display: false },
+              ticks: {
+                display: true,
+                autoSkip: false,
+                maxRotation: 30,
+                minRotation: 0,
+                color: '#64748b',
+                font: { size: 11 }
+              },
+              title: {
+                display: true,
+                text: 'Reports',
+                color: '#64748b',
+                font: { size: 11, weight: '600' }
+              }
+            }
           },
           plugins: { legend: { display: false } }
         }

@@ -2,6 +2,7 @@
 .env
 .idea/
 .venv/
+venv/
 backend/uploads/
 uploads/
 *.pdf
