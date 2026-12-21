@@ -106,7 +106,7 @@
   /**
    * Generates the QR code based on user session.
    */
-  function generateQR() {
+  async function generateQR() {
     const session = localStorage.getItem('ms_session') || sessionStorage.getItem('ms_session');
     let userId = "demo";
     if (session) {
@@ -116,18 +116,21 @@
       } catch (e) {}
     }
 
-    const host = window.location.hostname;
-    const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
-    const isPrivateIp = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host);
-    let apiBase = 'https://medisimple.onrender.com';
-    if (isLocalHost || isPrivateIp) {
-      apiBase = `${window.location.protocol}//${host || 'localhost'}:5000`;
-    } else if (host === 'medisimple.onrender.com') {
-      apiBase = window.location.origin;
+    const reportUrl = window.location.origin + '/api/report/' + userId + '/pdf';
+    let qrUrl = reportUrl;
+    if (userId !== 'demo') {
+      const label = document.querySelector('.qr-subtext');
+      try {
+        const res = await fetch('/api/report/' + userId + '/share');
+        if (!res.ok) throw new Error();
+        const { token } = await res.json();
+        qrUrl = window.location.origin + '/report.html#' + userId + '/' + token;
+        label.textContent = 'Anyone with this code can download your full report for 5 minutes. Refresh for a new code.';
+      } catch {
+        label.textContent = 'Report unavailable. Please sign in again.';
+        return;
+      }
     }
-
-    // URL pointing to the user's complete medical report PDF download
-    const reportUrl = `${apiBase}/api/report/${userId}/pdf`;
 
     const dlLink = document.getElementById("qr-download-link");
     if (dlLink) {
@@ -141,7 +144,7 @@
       
       target.innerHTML = ""; // Clear
       new QRCode(target, {
-        text: reportUrl,
+        text: qrUrl,
         width: 140,
         height: 140,
         colorDark: "#0f172a",

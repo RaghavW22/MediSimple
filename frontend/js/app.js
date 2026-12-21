@@ -4,17 +4,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const fileInput = document.getElementById('fileInput');
   const uploadZone = document.getElementById('uploadZone');
   const demoBtn = document.getElementById('demoBtn');
-  function resolveApiBase() {
-    const host = window.location.hostname;
-    const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
-    const isPrivateIp = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host);
-    if (isLocalHost || isPrivateIp) {
-      return window.location.port === '5000' ? '' : `${window.location.protocol}//${host || 'localhost'}:5000`;
-    }
-    if (host === 'medisimple.onrender.com') return '';
-    return 'https://medisimple.onrender.com';
-  }
-  const API_BASE = resolveApiBase();
+  const API_BASE = '';
 
   // UI Elements
   const loaderOverlay = document.getElementById('loaderOverlay');

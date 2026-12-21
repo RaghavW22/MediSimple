@@ -4,15 +4,7 @@
  * Completely isolated from existing dashboard.js logic.
  */
 (function () {
-  const host = window.location.hostname;
-  const isLocal =
-    host === "localhost" ||
-    host === "127.0.0.1" ||
-    host === "::1" ||
-    /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
-  const API_BASE = isLocal
-    ? (window.location.port === "5000" ? "" : `${window.location.protocol}//${host || "localhost"}:5000`)
-    : (host === "medisimple.onrender.com" ? "" : "https://medisimple.onrender.com");
+  const API_BASE = '';
 
   let selectedModality = "Auto-Detect";
   let currentFile = null;

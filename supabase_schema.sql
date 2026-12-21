@@ -34,7 +34,9 @@ CREATE TABLE IF NOT EXISTS user_profiles (
   updated_at TEXT
 );
 
--- Seed demo user
-INSERT INTO users (first_name, last_name, email, password, address)
-VALUES ('Dr. Demo', 'User', 'demo@medisimple.ai', 'demo1234', '123 Sample St, Wellness City')
-ON CONFLICT (email) DO NOTHING;
+ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.medical_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.users, public.medical_history, public.user_profiles FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.users, public.medical_history, public.user_profiles TO service_role;
+GRANT USAGE ON SEQUENCE public.users_id_seq, public.medical_history_id_seq, public.user_profiles_id_seq TO service_role;

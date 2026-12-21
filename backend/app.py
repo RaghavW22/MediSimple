@@ -4,7 +4,11 @@
 # and returns structured metric data to the dashboard.
 
 from flask import Flask, request, jsonify, send_from_directory, send_file
-from flask_cors import CORS
+from flask import session
+from itsdangerous import URLSafeTimedSerializer, BadSignature
+from requests import RequestException
+import secrets
+import hmac
 from werkzeug.exceptions import RequestEntityTooLarge
 import io
 import os
@@ -32,13 +36,45 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 app = Flask(__name__, static_folder=FRONTEND_DIR, static_url_path='')
-CORS(app)
-app.config['MAX_CONTENT_LENGTH'] = 20 * 1024 * 1024  # 20MB
-UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
-# ── Database Setup ────────────────────────────────────────────────────────────
-DB_FILE = db.DB_FILE
+# Existing Render services can derive a stable, app-specific secret until
+# a separate SECRET_KEY is provisioned. Never use the API key as a cookie.
+key = os.getenv("SUPABASE_KEY") or secrets.token_hex(32)
+app.config.update(
+    SECRET_KEY=os.getenv("SECRET_KEY") or hmac.digest(key.encode(), b"MediSimple sessions v1", "sha256"),
+    SESSION_COOKIE_SECURE=bool(os.getenv("RENDER")),
+    SESSION_COOKIE_SAMESITE="Lax",
+    MAX_CONTENT_LENGTH=20 * 1024 * 1024,
+)
+reports = URLSafeTimedSerializer(app.secret_key, salt="report-share")
 db.init_db()
+
+
+@app.before_request
+def enforce_owner():
+    user_id = (request.view_args or {}).get("user_id")
+    if user_id is not None and user_id != session.get("user_id"):
+        return jsonify(success=False, message="Please sign in again."), 401
+
+
+@app.after_request
+def response_headers(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if request.path.startswith(("/api/", "/upload")):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.errorhandler(RequestException)
+def database_unavailable(_error):
+    return jsonify(success=False, message="Database unavailable. Please try again later."), 503
+
+
+@app.post("/api/logout")
+def logout():
+    session.clear()
+    return jsonify(success=True)
+
 
 def profile_row_to_json(row):
     if not row:
@@ -133,14 +169,6 @@ def serve_signup_html():
 # ──────────────────────────────────────────────────────────────────────────────
 @app.route('/upload', methods=['POST'])
 def upload():
-    """
-    1. Accept a PDF from the dashboard upload strip.
-    2. Save to disk.
-    3. Run pdfplumber text extraction.
-    4. Pass extracted text through multi-strategy regex NER.
-    5. Map entities → 6 pre-classified metrics.
-    6. Return structured JSON for the dashboard.
-    """
     file = request.files.get('file')
     user_id = request.form.get('user_id')
 
@@ -150,25 +178,13 @@ def upload():
             "error":   "Please upload a valid PDF file."
         }), 400
 
+    if user_id and user_id != str(session.get("user_id", "")):
+        return jsonify(success=False, message="Please sign in again."), 401
+
     try:
-        import uuid
-        safe_name = os.path.basename(file.filename)
-        unique_filename = f"{uuid.uuid4().hex}_{safe_name}"
-        filepath = os.path.join(UPLOAD_FOLDER, unique_filename)
-        file.save(filepath)
-        print(f"[app] Saved uploaded file -> {filepath}")
-
-        # ── Run full extraction pipeline ──
-        result = extract_metrics_from_pdf(filepath)
-
-        if result.get("error"):
-            print(f"[app] Extraction returned error: {result['error']}")
-            return jsonify({
-                "success": True,
-                "mode":    "demo",
-                "data":    DUMMY_ANALYSIS,
-                "message": result["error"]
-            })
+        result = extract_metrics_from_pdf(file.stream)
+        if result.get("error") or not result.get("foundCount"):
+            return jsonify(success=False, error="No supported lab results found. Upload a text-based lab PDF."), 422
 
         analysis = {
             "patientName":      result["patientName"],
@@ -181,30 +197,14 @@ def upload():
         }
 
         found = result["foundCount"]
-        print(f"[app] Extraction complete - {found}/6 metrics found.")
-
-        # Save to DB if user_id is present
-        if user_id and found > 0:
-            db.add_history(user_id, result["reportDate"], result["healthScore"], result["aiExplanation"], json.dumps(result["metrics"]))
-
-
-
-        return jsonify({
-            "success": True,
-            "mode":    "live" if found > 0 else "demo",
-            "data":    analysis if found > 0 else DUMMY_ANALYSIS,
-            "message": f"{found}/6 metrics extracted from PDF." if found > 0
-                       else "No metrics found — showing demo data."
-        })
-
-    except RequestEntityTooLarge:
+        if user_id:
+            db.add_history(session["user_id"], result["reportDate"], result["healthScore"],
+                           result["aiExplanation"], json.dumps(result["metrics"]))
+        return jsonify(success=True, mode="live", data=analysis, message=f"{found}/6 metrics extracted from PDF.")
+    except (RequestEntityTooLarge, RequestException):
         raise
-    except Exception as e:
-        print(f"[app] Upload/Pipeline error: {e}")
-        return jsonify({
-            "success": False,
-            "error": f"Upload processing failed. ({str(e)[:200]})"
-        }), 500
+    except Exception:
+        return jsonify(success=False, error="Upload processing failed."), 500
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -238,37 +238,15 @@ def api_signup():
     email = (data.get('email') or '').strip().lower()
     address = (data.get('address') or '').strip()
     password = data.get('password')
-    face_descriptor = data.get('face_descriptor')
 
-    if not (email and password):
-        return jsonify({"success": False, "message": "Email and password required"}), 400
+    if '@' not in email or len(email) > 254 or not isinstance(password, str) or not 8 <= len(password) <= 256:
+        return jsonify({"success": False, "message": "Enter an email and a password of 8 to 256 characters"}), 400
 
     try:
-        user_id = db.create_user(first_name, last_name, email, password, address, face_descriptor)
+        user_id = db.create_user(first_name, last_name, email, password, address)
         return jsonify({"success": True, "user": {"id": user_id, "name": f"{first_name} {last_name}", "email": email, "address": address}})
     except db.DuplicateEmailError:
         return jsonify({"success": False, "message": "Email already exists"}), 400
-    except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
-
-@app.route('/api/face-login', methods=['POST'])
-def api_face_login():
-    data = request.json or {}
-    login_descriptor_str = data.get('face_descriptor')
-
-    if not login_descriptor_str:
-        return jsonify({"success": False, "message": "No biometric ID provided"}), 400
-
-    best_match = db.get_user_by_face(login_descriptor_str)
-    if best_match:
-        return jsonify({"success": True, "user": {
-            "id": best_match['id'],
-            "name": f"{best_match['first_name']} {best_match['last_name']}",
-            "email": best_match['email'],
-            "address": best_match['address']
-        }})
-
-    return jsonify({"success": False, "message": "Device Biometrics not recognized"}), 401
 
 
 @app.route('/api/login', methods=['POST'])
@@ -277,8 +255,12 @@ def api_login():
     email = (data.get('email') or '').strip().lower()
     password = data.get('password')
 
+    if not email or len(email) > 254 or not isinstance(password, str) or len(password) > 256:
+        return jsonify(success=False, message="Invalid email or password"), 400
     user = db.authenticate_user(email, password)
     if user:
+        session.clear()
+        session["user_id"] = user["id"]
         return jsonify({"success": True, "user": {
             "id": user['id'],
             "name": f"{user['first_name']} {user['last_name']}",
@@ -500,13 +482,16 @@ def _build_medical_report_pdf(user_row, profile_row, history_rows):
             "aiExplanation": r["ai_explanation"],
             "metrics": json.loads(r["metrics_json"] or "[]"),
         })
-    if not reports:
+    if not reports and user_row.get("id") is None:
         reports.append({
             "reportDate": DUMMY_ANALYSIS["reportDate"],
             "healthScore": DUMMY_ANALYSIS["healthScore"],
             "aiExplanation": DUMMY_ANALYSIS["aiExplanation"],
             "metrics": DUMMY_ANALYSIS["metrics"],
         })
+
+    if not reports:
+        pdf.cell(page_w, 9, "No saved lab reports.")
 
     for idx, rep in enumerate(reports, start=1):
         if pdf.get_y() > 235:
@@ -583,35 +568,31 @@ def _build_medical_report_pdf(user_row, profile_row, history_rows):
     return io.BytesIO(bytes(pdf.output()))
 
 
-@app.route('/api/report/<user_ref>/pdf', methods=['GET'])
+@app.get("/api/report/<int:user_id>/share")
+def share_report(user_id):
+    return jsonify(token=reports.dumps(user_id))
+
+
+@app.route("/api/report/<user_ref>/pdf", methods=["GET", "POST"])
 def download_medical_report_pdf(user_ref):
-    user_row = None
-    if str(user_ref).lower() == 'demo':
-        user_row = db.get_demo_user()
+    if user_ref == "demo":
+        user_id = "demo"
+        user_row = {"first_name": "MediSimple", "last_name": "Demo",
+                    "email": "demo@medisimple.ai", "address": "N/A"}
+        profile_row, history_rows = None, []
     else:
         try:
-            uid = int(user_ref)
-            user_row = db.get_user_by_id(uid)
-        except ValueError:
-            user_row = None
-
-    if not user_row:
-        user_row = db.get_demo_user()
-
-    if user_row:
-        user_id = user_row["id"]
+            user_id = int(user_ref)
+            if session.get("user_id") != user_id:
+                if reports.loads(request.form.get("token", ""), max_age=300) != user_id:
+                    raise BadSignature("Wrong user")
+        except (ValueError, BadSignature):
+            return jsonify(success=False, message="Please sign in or request a new QR code."), 401
+        user_row = db.get_user_by_id(user_id)
+        if not user_row:
+            return jsonify(success=False, message="User not found"), 404
         profile_row = db.get_profile(user_id)
         history_rows = db.get_history(user_id, descending=True)
-    else:
-        user_id = "demo"
-        user_row = {
-            "first_name": "MediSimple",
-            "last_name": "User",
-            "email": "demo@medisimple.ai",
-            "address": "N/A",
-        }
-        profile_row = None
-        history_rows = []
 
     pdf_buffer = _build_medical_report_pdf(user_row, profile_row, history_rows)
     return send_file(
@@ -638,9 +619,8 @@ def api_analyze_scan():
             return jsonify({"success": False, "message": "Uploaded file is empty."}), 400
         result = analyze_medical_scan(image_bytes, modality_hint=modality_hint)
         return jsonify({"success": True, "analysis": result})
-    except Exception as e:
-        print(f"[app] Radiology analyzer error: {e}")
-        return jsonify({"success": False, "message": str(e)}), 500
+    except Exception:
+        return jsonify(success=False, message="Scan analysis unavailable. Check the image and try again."), 502
 
 
 @app.route('/api/chat', methods=['POST'])
@@ -663,13 +643,10 @@ def api_chat():
     try:
         response = get_therapist_response_simple(user_input=question, medical_context=context_str)
         return jsonify({"success": True, "answer": response})
-    except Exception as e:
-        print(f"[app] Chatbot API error: {e}")
-        return jsonify({"success": False, "message": str(e)}), 500
+    except Exception:
+        return jsonify(success=False, message="Chat unavailable. Please try again later."), 502
 
 
 if __name__ == '__main__':
     print(f"[app] Serving static files from: {FRONTEND_DIR}")
-    print(f"[app] Database: {DB_FILE}")
-    print(f"[app] Upload folder: {UPLOAD_FOLDER}")
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    app.run(host="127.0.0.1", port=int(os.getenv("PORT", "5000")))

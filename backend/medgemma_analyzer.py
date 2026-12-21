@@ -14,6 +14,8 @@ def _prepare_image(image_bytes):
     """Open uploaded image with Pillow, compute pixel stats, and return resized JPEG base64 + stats."""
     img = Image.open(io.BytesIO(image_bytes))
     orig_w, orig_h = img.size
+    if orig_w * orig_h > 16000000:
+        raise ValueError("Image too large")
     orig_mode = img.mode
 
     rgb = img.convert("RGB")
@@ -187,7 +189,7 @@ def analyze_medical_scan(image_bytes, modality_hint="Auto-Detect"):
             engine_label = f"Google MedGemma ({medgemma_model})"
         except Exception as exc:
             medgemma_err = exc
-            print(f"[medgemma_analyzer] MedGemma endpoint unavailable ({exc}), falling back to Gemini...")
+            print(f"[medgemma_analyzer] MedGemma endpoint unavailable, falling back to Gemini...")
 
     if raw_content is None:
         if not gemini_key:

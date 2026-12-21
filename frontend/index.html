@@ -32,10 +32,11 @@
           const u = JSON.parse(s);
           if (u.loggedIn) {
             nav.innerHTML = `
-              <span style="font-size:14px; color:var(--text-muted); margin-right:15px;">Welcome, ${u.name.split(' ')[0]}</span>
+              <span style="font-size:14px; color:var(--text-muted); margin-right:15px;">Welcome, <b id='welcomeName'></b></span>
               <a href="dashboard.html" class="nav-cta">Dashboard →</a>
-              <a href="#" onclick="localStorage.removeItem('ms_session');sessionStorage.removeItem('ms_session');location.reload();" style="font-size:14px; margin-left:10px;">Logout</a>
+              <a href="#" onclick="event.preventDefault();fetch('/api/logout',{method:'POST'}).then(()=>{localStorage.removeItem('ms_session');sessionStorage.removeItem('ms_session');location.reload();})"  style="font-size:14px; margin-left:10px;">Logout</a>
             `;
+            document.getElementById('welcomeName').textContent = u.name.split(' ')[0];
             return;
           }
         } catch(e) {}
@@ -356,7 +357,7 @@
             }
           } catch(e) {}
           
-          const websiteLink = "https://medisimple.onrender.com/";
+          const websiteLink = window.location.origin + "/";
           const promo = `\nDecode your own medical reports instantly with AI! No doctor required. Free forever:\n🌐 ${websiteLink}`;
           const msg = `Take a look at my recent health checkup results via MediSimple!\n\n${scoreText}${metricsText}${promo}`;
           

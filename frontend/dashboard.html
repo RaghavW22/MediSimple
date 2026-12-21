@@ -26,7 +26,7 @@
             <span class="profile-trigger-caret">▾</span>
           </button>
         </div>
-        <a href="index.html" class="btn-back" onclick="logout()">Logout</a>
+        <a href="index.html" class="btn-back" onclick="event.preventDefault(); logout()">Logout</a>
         <button id="themeToggle" class="theme-toggle" aria-label="Toggle Dark Mode">🌙</button>
       </div>
     </div>
@@ -369,9 +369,11 @@
   <script src="js/sample-report.js?v=4"></script>
   <script src="js/dashboard.js?v=4"></script>
   <script>
-    function logout() {
+    async function logout() {
+      await fetch('/api/logout', {method: 'POST'});
       localStorage.removeItem('ms_session');
       sessionStorage.removeItem('ms_session');
+      location.replace('/');
     }
   </script>
   <script>
@@ -419,7 +421,7 @@
             }
           } catch(e) {}
           
-          const websiteLink = "https://medisimple.onrender.com/";
+          const websiteLink = window.location.origin + "/";
           const promo = `\nDecode your own medical reports instantly with AI! No doctor required. Free forever:\n🌐 ${websiteLink}`;
           const msg = `Take a look at my recent health checkup results via MediSimple!\n\n${scoreText}${metricsText}${promo}`;
           

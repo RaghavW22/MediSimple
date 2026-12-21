@@ -1,0 +1,70 @@
+"""Run python -m unittest from the repository root. Never load live credentials."""
+import io
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fpdf import FPDF
+import dotenv
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "backend"))
+
+
+class DeploymentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, SUPABASE_URL="", SUPABASE_KEY="", RENDER="")
+        env.start()
+        cls.addClassCleanup(env.stop)
+        with patch.object(dotenv, "load_dotenv"):
+            import db
+            db.DB_FILE = str(Path(tmp.name) / "test.db")
+            from app import app
+        app.testing = True
+        cls.app, cls.db = app, db
+
+    def test_assets(self):
+        client = self.app.test_client()
+        for path in ["/", "/login", "/signup", "/dashboard", "/report.html",
+                     "/js/dashboard.js", "/js/app.js", "/js/qr-generator.js",
+                     "/js/radiology-analyzer.js", "/health"]:
+            with client.get(path) as response:
+                self.assertEqual(response.status_code, 200, path)
+                self.assertNotIn(b"onrender.com", response.data)
+        self.assertEqual(client.get("/.env").status_code, 404)
+        self.assertEqual(client.get("/api/report/demo/pdf").mimetype, "application/pdf")
+
+    def test_account(self):
+        c = self.app.test_client()
+        credentials = dict(email="test@example.invalid", password="test password")
+        signup = c.post("/api/signup", json=credentials)
+        uid = signup.json["user"]["id"]
+        self.assertNotEqual(self.db.get_user_by_id(uid)["password"], credentials["password"])
+        self.assertEqual(c.post("/api/signup", json=credentials).status_code, 400)
+        self.assertEqual(c.post("/api/login", json=dict(credentials, password="bad")).status_code, 401)
+        self.assertEqual(c.post("/api/login", json=credentials).status_code, 200)
+        profile = f"/api/profile/{uid}"
+        self.assertEqual(c.put(profile, json={"heightCm": 170}).status_code, 200)
+        self.assertEqual(c.get(profile).json["profile"]["heightCm"], 170)
+        self.assertEqual(c.get(f"/api/profile/{uid+1}").status_code, 401)
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_font("Helvetica", size=12)
+        pdf.cell(text="Laboratory results - fasting blood sugar 90 mg/dL")
+        upload = c.post("/upload", data={"file": (io.BytesIO(bytes(pdf.output())), "lab.pdf"), "user_id": str(uid)})
+        self.assertEqual(upload.status_code, 200, upload.json)
+        self.assertEqual(len(c.get(f"/api/history/{uid}").json["history"]), 1)
+        report = f"/api/report/{uid}"
+        self.assertTrue(c.get(report+"/pdf").data.startswith(b"%PDF"))
+        token = c.get(report+"/share").json["token"]
+        c.post("/api/logout")
+        for path in [profile, f"/api/history/{uid}", report+"/pdf", report+"/share"]:
+            self.assertEqual(c.get(path).status_code, 401)
+        self.assertEqual(c.post(report+"/pdf", data={"token": token}).status_code, 200)
+        self.assertEqual(c.post(report+"/pdf", data={"token": "bad"}).status_code, 401)
+        self.assertEqual(c.post("/upload", data={"file": (io.BytesIO(b"bad"), "bad.pdf")}).status_code, 422)

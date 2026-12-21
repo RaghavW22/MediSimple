@@ -509,19 +509,6 @@
         </div>
       </div>
 
-      <!-- OS Native Face ID / Biometrics Enrollment -->
-      <div class="face-enroll-wrap">
-        <label style="display:block; margin-bottom:4px; font-weight:700; font-size:13px; color:var(--text-main);">Device Face/Touch ID (Recommended)</label>
-        <p style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">Enroll your device's built-in Face ID or Touch ID for one-click access.</p>
-        
-        <button type="button" class="btn-capture" id="btnEnrollFace" style="width:100%; display:flex; align-items:center; justify-content:center; gap:8px;">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3m1-11a3 3 0 106 0 3 3 0 00-6 0m-4 9h14c0-2-3-3-3-3h-8s-3 1-3 3z"/></svg>
-          Enroll Device Biometrics
-        </button>
-        <div id="enrollStatus" style="font-size:12px; margin-top:8px; font-weight:600; color:var(--text-muted);"></div>
-        <input type="hidden" id="faceDescriptor" name="faceDescriptor" />
-      </div>
-
       <button type="submit" class="btn-signup" id="signupBtn">
         <div class="btn-inner">
           <div class="spinner"></div>
@@ -538,12 +525,6 @@
 
 
 <script>
-/* ── Auto redirect if already logged in ── */
-(function() {
-  const s = localStorage.getItem('ms_session') || sessionStorage.getItem('ms_session');
-  if (s) try { if (JSON.parse(s)?.loggedIn) window.location.href = 'dashboard.html'; } catch(_) {}
-})();
-
 /* ── DOM REFS ── */
 const signupForm    = document.getElementById('signupForm');
 const firstNameEl   = document.getElementById('firstName');
@@ -560,9 +541,6 @@ const strengthFill  = document.getElementById('strengthFill');
 const strengthLabel = document.getElementById('strengthLabel');
 
 /* Face ID DOM */
-const enrollBtn = document.getElementById('btnEnrollFace');
-const faceHidden = document.getElementById('faceDescriptor');
-const enrollStatus = document.getElementById('enrollStatus');
 
 /* ── Toggle password ── */
 if (togglePwBtn) {
@@ -609,78 +587,12 @@ passwordEl.addEventListener('input', () => {
   strengthLabel.style.color     = lvl.color;
 });
 
-/* ── WebAuthn / Passkeys Logic ── */
-enrollBtn.addEventListener('click', async () => {
-  if (!emailEl.value || !firstNameEl.value) {
-    showAlert('error', 'Please enter your First Name and Email before enrolling biometrics.');
-    return;
-  }
-  
-  enrollStatus.textContent = "Waiting for device authentication...";
-  enrollStatus.style.color = "var(--blue-mid)";
-
-  try {
-    const isIP = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(window.location.hostname);
-    if (isIP) {
-        enrollStatus.textContent = "Error: WebAuthn does not allow IP addresses. Please use 'http://localhost:5000' in your browser.";
-        enrollStatus.style.color = "var(--error)";
-        return;
-    }
-
-    const challenge = new Uint8Array(32);
-    crypto.getRandomValues(challenge);
-    const userId = new Uint8Array(emailEl.value.split('').map(c => c.charCodeAt(0)));
-    
-    // Check if browser supports WebAuthn
-    if (!window.PublicKeyCredential) {
-      enrollStatus.textContent = "Your browser does not support native biometrics.";
-      enrollStatus.style.color = "var(--error)";
-      return;
-    }
-
-    const options = {
-      publicKey: {
-        rp: { name: "MediSimple" },
-        user: { id: userId, name: emailEl.value, displayName: firstNameEl.value },
-        challenge: challenge,
-        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
-        authenticatorSelection: {
-          authenticatorAttachment: "platform", // Force native Face/Touch ID
-          userVerification: "required",
-          residentKey: "preferred"
-        },
-        timeout: 60000,
-        attestation: "none"
-      }
-    };
-    
-    const cred = await navigator.credentials.create(options);
-    const credIdHex = Array.from(new Uint8Array(cred.rawId))
-                           .map(b => b.toString(16).padStart(2, '0'))
-                           .join('');
-                           
-    faceHidden.value = credIdHex;
-    enrollStatus.textContent = "Biometric ID Enrolled Successfully! ✓";
-    enrollStatus.style.color = "var(--success)";
-    enrollBtn.style.display = "none";
-  } catch (err) {
-    console.error("WebAuthn Enrollment Error:", err);
-    enrollStatus.textContent = `Biometric setup failed: ${err.name} - ${err.message}`;
-    enrollStatus.style.color = "var(--error)";
-  }
-});
-
 /* ── Signup Submit ── */
 signupForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   hideAlert();
   if (!validateForm()) return;
   
-  if (!faceHidden.value) {
-    showAlert('error', 'Please scan and enroll your Face ID for security.');
-    return;
-  }
-
   setLoading(true);
   try {
     const payload = {
@@ -688,15 +600,10 @@ signupForm.addEventListener('submit', async (e) => {
       lastName: lastNameEl.value.trim(),
       email: emailEl.value.trim(),
       password: passwordEl.value,
-      address: addressEl.value.trim(),
-      face_descriptor: faceHidden.value
+      address: addressEl.value.trim()
     };
     
-    const _host = window.location.hostname;
-    const _isLocal = _host === 'localhost' || _host === '127.0.0.1' || _host === '::1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(_host);
-    const API_BASE = _isLocal
-      ? (window.location.port === '5000' ? '' : `${window.location.protocol}//${_host || 'localhost'}:5000`)
-      : (_host === 'medisimple.onrender.com' ? '' : 'https://medisimple.onrender.com');
+    const API_BASE = '';
 
     const res = await fetch(`${API_BASE}/api/signup`, {
       method: 'POST',

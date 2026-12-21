@@ -3,17 +3,7 @@
 
 (function () {
 
-  function resolveApiBase() {
-    const host = window.location.hostname;
-    const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
-    const isPrivateIp = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host);
-    if (isLocalHost || isPrivateIp) {
-      return window.location.port === '5000' ? '' : `${window.location.protocol}//${host || 'localhost'}:5000`;
-    }
-    if (host === 'medisimple.onrender.com') return '';
-    return 'https://medisimple.onrender.com';
-  }
-  const API_BASE = resolveApiBase();
+  const API_BASE = '';
 
   // Active data source — starts with SAMPLE_REPORT, replaced on upload
   let activeData = null;
@@ -393,9 +383,21 @@
     }
     try {
       const res = await fetch(`${API_BASE}/api/history/${currentUser.id}`);
+      if (res.status === 401) {
+        localStorage.removeItem('ms_session');
+        sessionStorage.removeItem('ms_session');
+        location.replace('/login');
+        return;
+      }
       const result = await res.json();
       if (result.success && result.history && result.history.length > 0) {
         document.getElementById('historyLogSection').style.display = 'block';
+        if (!activeData) {
+          currentMode = 'live';
+          const latest = result.history[result.history.length - 1];
+          renderAll(latest);
+          showModeBadge('live', latest.metrics.filter(m => m.value !== 'N/A').length);
+        }
         drawHistoryChart(result.history);
         renderHistoryLog(result.history);
       }
@@ -746,9 +748,10 @@
         metrics: past.metrics,
         recommendations: []
       };
+      currentMode = 'live';
       renderAll(pastData);
       const found = (past.metrics || []).filter(m => m.value !== 'N/A').length;
-      showModeBadge('demo', found);
+      showModeBadge('live', found);
       const subText = document.getElementById('headerSubText');
       if (subText) subText.textContent = `Viewing historic lab results from ${past.reportDate}`;
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -971,6 +974,7 @@
 
           // Re-render dashboard with new data
           renderAll(json.data);
+          showModeBadge(currentMode, json.data.foundCount);
 
           // Fetch updated history
           loadHistory();
@@ -981,7 +985,7 @@
       } catch (err) {
         spinner.classList.add('hidden');
         label.classList.remove('uploading');
-        showStatus(statusEl, 'error', `✗ Upload failed. Make sure backend is running on http://localhost:5000 (${err.message})`);
+        showStatus(statusEl, 'error', `✗ Upload failed. Please try again (${err.message})`);
       }
 
       // Reset input so the same file can be re-uploaded
@@ -1019,7 +1023,14 @@
     const existing = document.getElementById('modeBadge');
     if (existing) existing.remove();
 
+    if (mode === 'demo') {
+      const badge = document.createElement('strong');
+      badge.id = 'modeBadge';
+      badge.textContent = 'Demo report with sample results';
+      strip.appendChild(badge);
+    }
     if (mode === 'live') {
+      document.getElementById('headerSubText').textContent = 'Your lab report results';
       const badge = document.createElement('div');
       badge.id = 'modeBadge';
       badge.style.cssText = `
@@ -1051,9 +1062,12 @@
         || (incoming.data.metrics || []).filter(m => m.value !== 'N/A').length;
       showModeBadge(incoming.mode, found);
     } else {
-      // Default render with sample data
-      renderAll(SAMPLE_REPORT);
-      showModeBadge('demo', 0);
+      if (currentUser) {
+        document.getElementById('headerSubText').textContent = 'Upload a lab PDF to see your results.';
+      } else {
+        renderAll(SAMPLE_REPORT);
+        showModeBadge('demo', 0);
+      }
     }
 
     // Wire up PDF upload strip on dashboard itself

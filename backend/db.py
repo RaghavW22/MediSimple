@@ -1,5 +1,7 @@
 import os
 import sqlite3
+import hmac
+from werkzeug.security import generate_password_hash, check_password_hash
 import requests
 from dotenv import load_dotenv
 
@@ -21,6 +23,8 @@ def _supabase_cfg():
     key = os.environ.get("SUPABASE_KEY", "").strip()
     if url and key:
         return url, key
+    if url or key or os.getenv("RENDER"):
+        raise RuntimeError("Both SUPABASE_URL and SUPABASE_KEY are required on Render")
     return None, None
 
 
@@ -49,30 +53,7 @@ def _get_sqlite():
 def init_db():
     url, key = _supabase_cfg()
     if url and key:
-        try:
-            r = requests.get(
-                f"{url}/rest/v1/users",
-                headers=_sb_headers(key),
-                params={"email": "eq.demo@medisimple.ai", "select": "id"},
-                timeout=10,
-            )
-            if r.status_code == 200 and not r.json():
-                requests.post(
-                    f"{url}/rest/v1/users",
-                    headers=_sb_headers(key, "return=representation"),
-                    json={
-                        "first_name": "Dr. Demo",
-                        "last_name": "User",
-                        "email": "demo@medisimple.ai",
-                        "password": "demo1234",
-                        "address": "123 Sample St, Wellness City",
-                    },
-                    timeout=10,
-                )
-            return
-        except Exception as exc:
-            print(f"[db] Supabase init check failed (tables may need SQL setup): {exc}")
-            return
+        return  # No network calls or database writes during worker startup.
 
     conn = _get_sqlite()
     c = conn.cursor()
@@ -109,17 +90,12 @@ def init_db():
         updated_at TEXT,
         FOREIGN KEY(user_id) REFERENCES users(id)
     )""")
-    c.execute("SELECT id FROM users WHERE email='demo@medisimple.ai'")
-    if not c.fetchone():
-        c.execute(
-            "INSERT INTO users (first_name, last_name, email, password, address) VALUES (?, ?, ?, ?, ?)",
-            ("Dr. Demo", "User", "demo@medisimple.ai", "demo1234", "123 Sample St, Wellness City"),
-        )
     conn.commit()
     conn.close()
 
 
 def create_user(first_name, last_name, email, password, address, face_descriptor=None):
+    password = generate_password_hash(password)
     url, key = _supabase_cfg()
     if url and key:
         r = requests.post(
@@ -138,7 +114,7 @@ def create_user(first_name, last_name, email, password, address, face_descriptor
         if r.status_code == 409 or "duplicate key" in r.text.lower():
             raise DuplicateEmailError("Email already exists")
         if r.status_code not in (200, 201):
-            raise Exception(f"Supabase signup error {r.status_code}: {r.text}")
+            r.raise_for_status()
         return r.json()[0]["id"]
 
     conn = _get_sqlite()
@@ -156,46 +132,45 @@ def create_user(first_name, last_name, email, password, address, face_descriptor
         conn.close()
 
 
-def get_user_by_face(face_descriptor):
-    url, key = _supabase_cfg()
-    if url and key:
-        r = requests.get(
-            f"{url}/rest/v1/users",
-            headers=_sb_headers(key),
-            params={"face_descriptor": f"eq.{face_descriptor}", "select": "*", "limit": "1"},
-            timeout=10,
-        )
-        if r.status_code == 200 and r.json():
-            return r.json()[0]
-        return None
-
-    conn = _get_sqlite()
-    c = conn.cursor()
-    c.execute("SELECT * FROM users WHERE face_descriptor = ?", (face_descriptor,))
-    row = c.fetchone()
-    conn.close()
-    return dict(row) if row else None
-
-
 def authenticate_user(email, password):
     url, key = _supabase_cfg()
-    if url and key:
+    if url:
         r = requests.get(
-            f"{url}/rest/v1/users",
-            headers=_sb_headers(key),
-            params={"email": f"eq.{email}", "password": f"eq.{password}", "select": "*", "limit": "1"},
+            f"{url}/rest/v1/users", headers=_sb_headers(key),
+            params={"email": f"eq.{email}", "select": "id,email,first_name,last_name,address,password", "limit": "1"},
             timeout=10,
         )
-        if r.status_code == 200 and r.json():
-            return r.json()[0]
-        return None
+        r.raise_for_status()
+        rows = r.json()
+        user = rows[0] if rows else None
+    else:
+        conn = _get_sqlite()
+        row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        conn.close()
+        user = dict(row) if row else None
 
-    conn = _get_sqlite()
-    c = conn.cursor()
-    c.execute("SELECT * FROM users WHERE email = ? AND password = ?", (email, password))
-    row = c.fetchone()
-    conn.close()
-    return dict(row) if row else None
+    if not user or not password or not isinstance(password, str):
+        return None
+    stored = user.pop("password")
+    if stored.startswith(("scrypt:", "pbkdf2:")):
+        return user if check_password_hash(stored, password) else None
+
+    # Upgrade legacy passwords only after successful verification.
+    if not hmac.compare_digest(stored.encode(), password.encode()):
+        return None
+    hashed = generate_password_hash(password)
+    if url:
+        r = requests.patch(
+            f"{url}/rest/v1/users", headers=_sb_headers(key),
+            params={"id": f"eq.{user['id']}"}, json={"password": hashed}, timeout=10,
+        )
+        r.raise_for_status()
+    else:
+        conn = _get_sqlite()
+        conn.execute("UPDATE users SET password = ? WHERE id = ?", (hashed, user["id"]))
+        conn.commit()
+        conn.close()
+    return user
 
 
 def get_user_by_id(user_id):
@@ -207,7 +182,8 @@ def get_user_by_id(user_id):
             params={"id": f"eq.{user_id}", "select": "*", "limit": "1"},
             timeout=10,
         )
-        if r.status_code == 200 and r.json():
+        r.raise_for_status()
+        if r.json():
             return r.json()[0]
         return None
 
@@ -215,38 +191,6 @@ def get_user_by_id(user_id):
     c = conn.cursor()
     c.execute("SELECT * FROM users WHERE id = ?", (user_id,))
     row = c.fetchone()
-    conn.close()
-    return dict(row) if row else None
-
-
-def get_demo_user():
-    url, key = _supabase_cfg()
-    if url and key:
-        r = requests.get(
-            f"{url}/rest/v1/users",
-            headers=_sb_headers(key),
-            params={"email": "eq.demo@medisimple.ai", "select": "*", "limit": "1"},
-            timeout=10,
-        )
-        if r.status_code == 200 and r.json():
-            return r.json()[0]
-        r2 = requests.get(
-            f"{url}/rest/v1/users",
-            headers=_sb_headers(key),
-            params={"select": "*", "order": "id.asc", "limit": "1"},
-            timeout=10,
-        )
-        if r2.status_code == 200 and r2.json():
-            return r2.json()[0]
-        return None
-
-    conn = _get_sqlite()
-    c = conn.cursor()
-    c.execute("SELECT * FROM users WHERE email = 'demo@medisimple.ai'")
-    row = c.fetchone()
-    if not row:
-        c.execute("SELECT * FROM users ORDER BY id ASC LIMIT 1")
-        row = c.fetchone()
     conn.close()
     return dict(row) if row else None
 
@@ -260,7 +204,8 @@ def get_profile(user_id):
             params={"user_id": f"eq.{user_id}", "select": "*", "limit": "1"},
             timeout=10,
         )
-        if r.status_code == 200 and r.json():
+        r.raise_for_status()
+        if r.json():
             return r.json()[0]
         return None
 
@@ -275,28 +220,14 @@ def get_profile(user_id):
 def upsert_profile(user_id, profile_data):
     url, key = _supabase_cfg()
     if url and key:
-        existing = get_profile(user_id)
-        if existing:
-            r = requests.patch(
-                f"{url}/rest/v1/user_profiles",
-                headers=_sb_headers(key, "return=representation"),
-                params={"user_id": f"eq.{user_id}"},
-                json=profile_data,
-                timeout=10,
-            )
-            if r.status_code not in (200, 204):
-                raise Exception(f"Supabase profile update error {r.status_code}: {r.text}")
-            return r.json()[0] if r.json() else get_profile(user_id)
-
-        payload = {"user_id": user_id, **profile_data}
         r = requests.post(
             f"{url}/rest/v1/user_profiles",
-            headers=_sb_headers(key, "return=representation"),
-            json=payload,
+            headers=_sb_headers(key, "resolution=merge-duplicates,return=representation"),
+            params={"on_conflict": "user_id"},
+            json={"user_id": user_id, **profile_data},
             timeout=10,
         )
-        if r.status_code not in (200, 201):
-            raise Exception(f"Supabase profile insert error {r.status_code}: {r.text}")
+        r.raise_for_status()
         return r.json()[0]
 
     conn = _get_sqlite()
@@ -360,9 +291,8 @@ def get_history(user_id, descending=False):
             params={"user_id": f"eq.{user_id}", "select": "*", "order": order},
             timeout=10,
         )
-        if r.status_code == 200:
-            return r.json()
-        return []
+        r.raise_for_status()
+        return r.json()
 
     conn = _get_sqlite()
     c = conn.cursor()
@@ -389,7 +319,7 @@ def add_history(user_id, report_date, health_score, ai_explanation, metrics_json
             timeout=10,
         )
         if r.status_code not in (200, 201):
-            raise Exception(f"Supabase history insert error {r.status_code}: {r.text}")
+            r.raise_for_status()
         return
 
     conn = _get_sqlite()

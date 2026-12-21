@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediSimple report</title>
+<p id="status">Invalid report link. Please scan a new code.</p>
+<form method="post"><input type="hidden" name="token"></form>
+<script>
+  const match = location.hash.match(/^#([0-9]+)\/([A-Za-z0-9_.-]+)$/);
+  if (match) {
+    history.replaceState(null, '', location.pathname);
+    const form = document.forms[0];
+    form.action = '/api/report/' + match[1] + '/pdf';
+    form.elements.token.value = match[2];
+    document.getElementById('status').textContent = 'Downloading your MediSimple report…';
+    form.submit();
+  }
+</script>
+</html>

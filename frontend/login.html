@@ -923,10 +923,6 @@
           </div>
         </button>
 
-        <button type="button" class="btn-faceid" id="faceIdBtn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3m1-11a3 3 0 106 0 3 3 0 00-6 0m-4 9h14c0-2-3-3-3-3h-8s-3 1-3 3z"/></svg>
-          Login with Face ID
-        </button>
       </form>
 
       <div class="divider"><span>New to MediSimple?</span></div>
@@ -943,29 +939,13 @@
        MediSimple Auth — Unified Login Logic
        ───────────────────────────────────────────────────────── */
 
-    const _host = window.location.hostname;
-    const _isLocal = _host === 'localhost' || _host === '127.0.0.1' || _host === '::1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(_host);
-    const API_BASE = _isLocal
-      ? (window.location.port === '5000' ? '' : `${window.location.protocol}//${_host || 'localhost'}:5000`)
-      : (_host === 'medisimple.onrender.com' ? '' : 'https://medisimple.onrender.com');
+    const API_BASE = '';
 
     const CONFIG = {
       MODE: 'api',
       API_ENDPOINT: `${API_BASE}/api/login`,
-      FACE_API_ENDPOINT: `${API_BASE}/api/face-login`,
       SESSION_KEY: 'ms_session',
     };
-
-    /* ── Auto-login check ── */
-    (function() {
-      const saved = localStorage.getItem(CONFIG.SESSION_KEY);
-      if (saved) {
-        try {
-          const session = JSON.parse(saved);
-          if (session.loggedIn) window.location.href = 'dashboard.html';
-        } catch (_) { }
-      }
-    })();
 
     /* ── DOM REFS ── */
     const loginForm   = document.getElementById('loginForm');
@@ -977,9 +957,6 @@
     const alertMsg    = document.getElementById('alertMsg');
     const alertIcon   = document.getElementById('alertIcon');
 
-    /* Face ID DOM */
-    const faceBtn = document.getElementById('faceIdBtn');
-
     /* ── Toggle password ── */
     togglePwBtn.addEventListener('click', () => {
       const isText = passInput.type === 'text';
@@ -987,63 +964,6 @@
       togglePwBtn.textContent = isText ? '👁️' : '🙈';
     });
 
-    /* ── Device Face ID / WebAuthn Logic ── */
-    faceBtn.addEventListener('click', async () => {
-      if (!window.PublicKeyCredential) {
-        showAlert('error', 'Your browser does not support native biometrics.');
-        return;
-      }
-      
-      const isIP = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(window.location.hostname);
-      if (isIP) {
-          showAlert('error', "WebAuthn requires a domain name. Please use 'http://localhost:5000' instead of an IP.");
-          return;
-      }
-      
-      try {
-        const challenge = new Uint8Array(32);
-        crypto.getRandomValues(challenge);
-        
-        const options = {
-          publicKey: {
-            challenge: challenge,
-            userVerification: "required"
-          }
-        };
-        
-        // Triggers the native OS Face/Touch ID prompt
-        const cred = await navigator.credentials.get(options);
-        
-        const credIdHex = Array.from(new Uint8Array(cred.rawId))
-                               .map(b => b.toString(16).padStart(2, '0'))
-                               .join('');
-        
-        setLoading(true);
-        const res = await fetch(CONFIG.FACE_API_ENDPOINT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ face_descriptor: credIdHex })
-        });
-
-        const ctype = res.headers.get('content-type') || '';
-        if (!ctype.includes('application/json')) {
-          throw new Error(`Server returned ${res.status} (${res.statusText || 'non-JSON'}). Please wait for backend deployment.`);
-        }
-        const data = await res.json();
-        if (data.success) {
-          saveSession(data.user);
-          showAlert('success', 'Face ID Verified! Redirecting...');
-          setTimeout(() => window.location.href = 'dashboard.html', 800);
-        } else {
-          showAlert('error', data.message || 'Face not recognized by system.');
-          setLoading(false);
-        }
-      } catch (err) {
-        console.error("WebAuthn Login Error:", err);
-        showAlert('error', `Biometric login failed: ${err.name} - ${err.message}`);
-        setLoading(false);
-      }
-    });
     /* ── Standard Login ── */
     loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
