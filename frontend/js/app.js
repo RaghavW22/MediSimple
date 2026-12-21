@@ -234,24 +234,33 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (display) {
           display.style.display = 'block';
-          display.innerHTML = '<i>🩺 Generative AI is building your tailored 7-day meal plan...</i>';
+          if (data.patientName === 'MediSimple User' || (data.reportDate === 'April 2025' && data.healthScore === 72)) {
+            display.textContent =
+              "🥗 Sample 7-Day Balanced Diet Plan (Demo):\n" +
+              "• Mon–Tue: Oats with berries & chia seeds; grilled chicken or tofu salad; steamed greens with quinoa.\n" +
+              "• Wed–Thu: Moong dal chilla & mint chutney; brown rice, dal & roasted veggies; herbal tea.\n" +
+              "• Fri–Sun: Vegetable poha / eggs; salmon or paneer with sautéed broccoli; light lentil soup & turmeric milk.\n" +
+              "💧 Tip: Limit added sugar, salt, and alcohol, and take a 30-min daily walk.";
+          } else {
+            display.innerHTML = '<i>🩺 Generative AI is building your tailored 7-day meal plan...</i>';
 
-          fetch(`${API_BASE}/api/chat`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              question: `Based on these out-of-range lab results: ${issues}, generate a helpful, short 7-day meal plan highlighting foods that fix these specific issues. Use standard emojis. Keep it under 150 words.`,
-              context: abnormal
+            fetch(`${API_BASE}/api/chat`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                question: `Based on these out-of-range lab results: ${issues}, generate a helpful, short 7-day meal plan highlighting foods that fix these specific issues. Use standard emojis. Keep it under 150 words.`,
+                context: abnormal
+              })
             })
-          })
-            .then(res => res.json())
-            .then(chatData => {
-              if (chatData.success && chatData.answer) display.textContent = chatData.answer;
-              else display.innerHTML = '<i>Failed to generate meal plan.</i>';
-            })
-            .catch(() => {
-              display.innerHTML = '<i>Error fetching AI Meal Plan via backend.</i>';
-            });
+              .then(res => res.json())
+              .then(chatData => {
+                if (chatData.success && chatData.answer) display.textContent = chatData.answer;
+                else display.innerHTML = '<i>Failed to generate meal plan.</i>';
+              })
+              .catch(() => {
+                display.innerHTML = '<i>Error fetching AI Meal Plan via backend.</i>';
+              });
+          }
         }
         if (remBtn) {
           remBtn.onclick = () => window.open('https://www.swiggy.com/instamart', '_blank');
