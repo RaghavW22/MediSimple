@@ -204,6 +204,33 @@ def _providers():
                 yield "Gemini Vision", model, partial(_call_gemini_vision, key, model)
 
 
+def _access_reason(response):
+    """Classify access failures without logging the response body or request."""
+    try:
+        error = response.json()["error"]
+        message = error.get("message", "").lower()
+        details = error.get("details") or []
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "non_api_response"
+    for term, category in (
+        ("leaked", "key_reported_leaked"), ("suspended", "suspended"),
+        ("billing", "billing"), ("location", "location"), ("country", "location"),
+        ("region", "location"), ("ip address", "ip_restricted"),
+        ("referrer", "referrer_restricted"), ("disabled", "disabled"),
+        ("invalid api key", "invalid_key"), ("expired", "expired"),
+        ("permission", "permission_denied"), ("blocked", "blocked"),
+    ):
+        if term in message:
+            return category
+    known = {"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_IP_ADDRESS_BLOCKED",
+             "API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_SERVICE_BLOCKED",
+             "SERVICE_DISABLED", "CONSUMER_INVALID", "BILLING_DISABLED"}
+    for detail in details:
+        if isinstance(detail, dict) and str(detail.get("reason")) in known:
+            return detail["reason"]
+    return "unknown"
+
+
 def analyze_medical_scan(image_bytes, modality_hint="Auto-Detect"):
     try:
         b64_img, stats = _prepare_image(image_bytes)
@@ -227,17 +254,7 @@ def analyze_medical_scan(image_bytes, modality_hint="Auto-Detect"):
             except requests.HTTPError as exc:
                 status = exc.response.status_code
                 if status in (400, 401, 403) and provider == "Gemini Vision":
-                    try:
-                        error = exc.response.json()["error"]
-                        reason = error.get("details", [{}])[0].get("reason")
-                        if "leaked" in error.get("message", "").lower():
-                            reason = "KEY_REPORTED_LEAKED"
-                    except (ValueError, TypeError, AttributeError, IndexError, KeyError):
-                        reason = None
-                    known = {"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_IP_ADDRESS_BLOCKED",
-                             "API_KEY_HTTP_REFERRER_BLOCKED", "KEY_REPORTED_LEAKED",
-                             "API_KEY_SERVICE_BLOCKED", "SERVICE_DISABLED", "CONSUMER_INVALID"}
-                    log.warning("Scan access failure: %s", reason if isinstance(reason, str) and reason in known else "unknown")
+                    log.warning("Scan access failure: %s", _access_reason(exc.response))
                 last = status
                 retry = status in (408, 429, 500, 502, 503, 504)
                 wait = exc.response.headers.get("Retry-After")

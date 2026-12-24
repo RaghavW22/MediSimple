@@ -50,6 +50,25 @@ class DeploymentTests(unittest.TestCase):
         self.assertFalse(kwargs["json"]["store"])
         self.assertIn("Test pattern", kwargs["json"]["input"][1]["content"])
 
+    @patch.dict(os.environ, XAI_API_KEY="primary", GROQ_API_KEY="secondary")
+    @patch("Chatbot.requests.post")
+    def test_grok_quota_fallback(self, post):
+        primary = requests.Response()
+        primary.status_code = 403
+        primary._content = b'{"error":"No credits available"}'
+        backup = requests.Response()
+        backup.status_code = 200
+        backup._content = b'{"choices":[{"message":{"content":"Fallback answer"}}]}'
+        post.side_effect = [primary, backup]
+        response = self.app.test_client().post("/api/chat", json={
+            "question": "Explain", "scanReport": {"simpleExplanation": "Test pattern"}
+        })
+        self.assertEqual(response.json["answer"], "Fallback answer")
+        first, second = post.call_args_list
+        self.assertEqual(second.args[0], "https://api.groq.com/openai/v1/chat/completions")
+        self.assertEqual(second.kwargs["headers"]["Authorization"], "Bearer secondary")
+        self.assertEqual(first.kwargs["json"]["input"], second.kwargs["json"]["messages"])
+
     @patch("app.get_therapist_response_simple", return_value="Explanation")
     def test_scan_chat(self, chat):
         client = self.app.test_client()
