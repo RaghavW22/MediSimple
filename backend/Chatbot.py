@@ -7,12 +7,12 @@ load_dotenv()
 
 
 def get_therapist_response_simple(user_input, medical_context):
-    BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
-    MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")
+    BASE_URL = "https://api.x.ai/v1/responses"
+    MODEL = os.environ.get("XAI_MODEL", "").strip() or "grok-4.7"
 
-    api_key = os.environ.get("GROQ_API_KEY")
+    api_key = os.environ.get("XAI_API_KEY", "").strip()
     if not api_key:
-        raise Exception("GROQ_API_KEY not found in environment variables.")
+        raise RuntimeError("XAI_API_KEY not configured")
 
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -20,7 +20,8 @@ def get_therapist_response_simple(user_input, medical_context):
     }
     payload = {
         "model": MODEL,
-        "messages": [
+        "store": False,
+        "input": [
             {
                 "role": "system",
                 "content": (
@@ -42,18 +43,24 @@ def get_therapist_response_simple(user_input, medical_context):
                 "content": f"Medical context: {medical_context}\n\nUser question: {user_input}"
             }
         ],
-        "max_tokens": 600,
-        "temperature": 0.3
+        "max_output_tokens": 1200,
+        "reasoning": {"effort": "low"}
     }
     try:
-        response = requests.post(BASE_URL, headers=headers, json=payload, timeout=30)
+        response = requests.post(BASE_URL, headers=headers, json=payload, timeout=(5, 45), allow_redirects=False)
     except requests.RequestException as exc:
         logging.warning("Chat connection failed: %s", type(exc).__name__)
         raise
     if response.status_code != 200:
         try:
-            code = response.json()["error"]["code"]
-        except (ValueError, KeyError, TypeError):
+            error = response.json()
+            code = error.get("error")
+            if isinstance(code, dict):
+                code = code.get("code")
+            message = str(error.get("error", "")) + str(error.get("code", ""))
+            if any(word in message.lower() for word in ("credits", "spending limit", "billing")):
+                code = "insufficient_quota"
+        except (ValueError, AttributeError):
             code = None
         known = {"invalid_api_key", "rate_limit_exceeded", "model_not_found", "model_decommissioned",
                  "organization_restricted", "permissions_error", "access_denied", "insufficient_quota"}
@@ -62,9 +69,12 @@ def get_therapist_response_simple(user_input, medical_context):
         raise RuntimeError("Chat provider unavailable")
     result = response.json()
     try:
-        content = (result["choices"][0]["message"].get("content") or "").strip()
-        if not content:
-            raise ValueError("Empty chat response")
+        content = "\n".join(
+            part["text"] for item in result["output"] if item.get("type") == "message"
+            for part in item["content"] if part.get("type") == "output_text"
+        ).strip()
+        if not content or result.get("status") != "completed":
+            raise ValueError("Incomplete chat response")
         return content
     except (KeyError, IndexError) as e:
         raise ValueError("Unexpected chat response format") from e

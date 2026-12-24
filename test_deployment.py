@@ -31,6 +31,25 @@ class DeploymentTests(unittest.TestCase):
         app.testing = True
         cls.app, cls.db = app, db
 
+    @patch.dict(os.environ, XAI_API_KEY="test", XAI_MODEL="test-model")
+    @patch("Chatbot.requests.post")
+    def test_grok_chat(self, post):
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {
+            "status": "completed",
+            "output": [{"type": "reasoning"}, {"type": "message", "content": [
+                {"type": "output_text", "text": "Synthetic report answer"}]}],
+        }
+        result = self.app.test_client().post("/api/chat", json={
+            "question": "Explain my report", "scanReport": {"simpleExplanation": "Test pattern"}
+        })
+        self.assertEqual(result.json["answer"], "Synthetic report answer")
+        self.assertEqual(post.call_args.args[0], "https://api.x.ai/v1/responses")
+        kwargs = post.call_args.kwargs
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer test")
+        self.assertFalse(kwargs["json"]["store"])
+        self.assertIn("Test pattern", kwargs["json"]["input"][1]["content"])
+
     @patch("app.get_therapist_response_simple", return_value="Explanation")
     def test_scan_chat(self, chat):
         client = self.app.test_client()
