@@ -969,7 +969,20 @@ body {
   box-shadow: var(--shadow-lg);
 }
 
+#askAboutScan {
+  margin-top: 14px;
+  padding: 11px 20px;
+  border: 0;
+  border-radius: 24px;
+  background: #0369a1;
+  color: white;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .chatbot-widget {
+  max-height: calc(100dvh - 110px);
   position: fixed;
   bottom: 90px;
   right: 24px;

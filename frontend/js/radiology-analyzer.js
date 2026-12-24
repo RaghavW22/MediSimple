@@ -9,7 +9,17 @@
   let selectedModality = "Auto-Detect";
   let currentFile = null;
   let currentImg = null;
-  let lastAnalysis = null;
+  function updateChatReport(analysis) {
+    let detail = null;
+    if (analysis) {
+      const { modality, bodyPart, overallStatus, headline, simpleExplanation, findings, nextSteps } = analysis;
+      detail = {
+        modality, bodyPart, overallStatus, headline, simpleExplanation, nextSteps,
+        findings: findings.map(({ region, status, explanation }) => ({ region, status, explanation }))
+      };
+    }
+    document.dispatchEvent(new CustomEvent("medisimple:scan", { detail }));
+  }
   let densityChart = null;
   let regionChart = null;
   let showHeatmap = false;
@@ -123,7 +133,7 @@
   }
 
   function renderResults(analysis) {
-    lastAnalysis = analysis;
+    updateChatReport(analysis);
     renderScanCanvas();
 
     const out = document.getElementById("radResultsPanel");
@@ -190,6 +200,7 @@
   async function runScanAnalysis() {
     if (!currentFile) return;
     const submittedFile = currentFile;
+    updateChatReport(null);
     document.getElementById("radResultsPanel").style.display = "none";
     const btn = document.getElementById("radAnalyzeBtn");
     const status = document.getElementById("radUploadStatus");
@@ -245,7 +256,7 @@
     document.getElementById("radViewerWrap").style.display = "none";
     document.getElementById("radUploadStatus").textContent = "";
     document.getElementById("radAnalyzeBtn").disabled = true;
-    lastAnalysis = null;
+    updateChatReport(null);
 
     const reader = new FileReader();
     reader.onload = (e) => {

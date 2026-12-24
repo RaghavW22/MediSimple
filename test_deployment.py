@@ -31,6 +31,31 @@ class DeploymentTests(unittest.TestCase):
         app.testing = True
         cls.app, cls.db = app, db
 
+    @patch("app.get_therapist_response_simple", return_value="Explanation")
+    def test_scan_chat(self, chat):
+        client = self.app.test_client()
+        report = {
+            "modality": "Chest X-Ray", "simpleExplanation": "Synthetic test",
+            "findings": [{"region": "Chest", "explanation": "Example", "score": 92}],
+            "nextSteps": ["Ask your clinician"], "image": "PRIVATE", "imageStats": {"width": 42}
+        }
+        payload = {"question": "Explain my scan", "scanReport": report,
+                   "context": [{"name": "ALT", "value": 23}, {"name": "BUN", "value": "N/A"}]}
+        self.assertEqual(client.post("/api/chat", json=payload).status_code, 200)
+        context = json.loads(chat.call_args.kwargs["medical_context"])
+        self.assertEqual(context["labResults"], [{"name": "ALT", "value": 23}])
+        scan = context["aiScanReport"]
+        self.assertEqual(scan["findings"], [{"region": "Chest", "explanation": "Example"}])
+        self.assertEqual(scan["nextSteps"], report["nextSteps"])
+        self.assertNotIn("image", scan)
+        self.assertNotIn("imageStats", scan)
+        del payload["scanReport"]
+        client.post("/api/chat", json=payload)
+        self.assertNotIn("aiScanReport", json.loads(chat.call_args.kwargs["medical_context"]))
+        payload["scanReport"] = {"simpleExplanation": "test", "findings": [None]}
+        self.assertEqual(client.post("/api/chat", json=payload).status_code, 400)
+        self.assertEqual(chat.call_count, 2)
+
     def test_assets(self):
         client = self.app.test_client()
         for path in ["/", "/login", "/signup", "/dashboard", "/report.html",

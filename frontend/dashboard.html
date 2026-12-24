@@ -249,6 +249,7 @@
         <p style="margin:12px 0 0 0; font-size:11.5px; color:var(--text-muted);">
           ⚠️ <strong>Medical Disclaimer:</strong> AI scan analysis provides educational decision-support only and does not replace a certified radiologist or physician.
         </p>
+        <button type="button" id="askAboutScan">Ask about this scan</button>
       </div>
     </div>
   </section>
@@ -356,8 +357,12 @@
       <div style="background:rgba(245,158,11,0.1); border:1px solid rgba(245,158,11,0.2); border-radius:8px; padding:10px; font-size:11px; color:#9a3412; margin-bottom:12px; line-height:1.4;">
         ⚠️ <strong>Medical Disclaimer:</strong> This AI assistant provides general information only. It is NOT a doctor and cannot provide medical advice or diagnosis. AI output may be inaccurate. Always consult a professional.
       </div>
-      <div class="chatbot-message bot">Hello! I'm your AI medical assistant. You can ask me questions about your most recent lab results.</div>
+      <div class="chatbot-message bot">Ask me about your lab results or a scan report generated on this page.</div>
     </div>
+    <label id="chatScanOption" hidden style="padding:10px 16px;font-size:13px;line-height:1.5">
+      <input id="includeScan" type="checkbox"> Include <strong id="chatScanName"></strong> report
+      <br>When checked, Groq receives the report text with each question. The image stays out of chat.
+    </label>
     <div class="chatbot-input-area">
       <input type="text" id="chatbotInput" placeholder="Ask about your results..." />
       <button id="chatbotSend">Send</button>
@@ -367,7 +372,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
   <script src="js/jargon-data.js?v=4"></script>
   <script src="js/sample-report.js?v=4"></script>
-  <script src="js/dashboard.js?v=4"></script>
+  <script src="js/dashboard.js?v=6"></script>
   <script>
     async function logout() {
       await fetch('/api/logout', {method: 'POST'});
@@ -437,7 +442,7 @@
   <script src="js/theme.js?v=4"></script>
   <script src="js/qr-generator.js?v=4"></script>
   <script src="js/bio-quests.js?v=4"></script>
-  <script src="js/radiology-analyzer.js?v=5"></script>
+  <script src="js/radiology-analyzer.js?v=6"></script>
 </body>
 
 </html>

@@ -626,22 +626,46 @@ def api_analyze_scan():
         return jsonify(success=False, code="internal", message="Scan processing failed on the server. Please contact support."), 500
 
 
+def _scan_for_chat(report):
+    """Keep only the displayed report text, excluding pixels, metadata and scores."""
+    def fields(item, names):
+        if not isinstance(item, dict):
+            raise ValueError
+        return {key: item[key].strip() for key in names if isinstance(item.get(key), str)}
+
+    summary = fields(report, ("modality", "bodyPart", "overallStatus", "headline", "simpleExplanation"))
+    findings = report.get("findings", [])
+    steps = report.get("nextSteps", [])
+    if (not summary.get("simpleExplanation") or not isinstance(findings, list)
+            or not isinstance(steps, list) or not all(isinstance(step, str) for step in steps)):
+        raise ValueError
+    summary["findings"] = [fields(item, ("region", "status", "explanation")) for item in findings]
+    summary["nextSteps"] = steps
+    return summary
+
+
 @app.route('/api/chat', methods=['POST'])
 def api_chat():
-    data = request.json
-    user_id = data.get('user_id')
-    question = data.get('question')
-    frontend_context = data.get('context')
-
-    if not question:
-        return jsonify({"success": False, "message": "Question is required"}), 400
-
-    context_str = "No specific medical context provided or found in the database. Please answer generally based on your knowledge."
-    
-    if frontend_context:
-        valid_metrics = [f"{m.get('name')}: {m.get('value')} {m.get('unit')} (Status: {m.get('status')})" for m in frontend_context if m.get('value') != 'N/A' and m.get('name')]
-        if valid_metrics:
-            context_str = "User's Recent Lab Results: " + ", ".join(valid_metrics)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("question"), str) or not data["question"].strip():
+        return jsonify(success=False, message="Question is required"), 400
+    question = data["question"].strip()
+    metrics = data.get("context") or []
+    if not isinstance(metrics, list):
+        return jsonify(success=False, message="Invalid lab results."), 400
+    context = {}
+    labs = [{key: m[key] for key in ("name", "value", "unit", "status") if key in m}
+            for m in metrics if isinstance(m, dict) and m.get("name") and m.get("value") not in (None, "N/A")]
+    if labs:
+        context["labResults"] = labs
+    if data.get("scanReport") is not None:
+        try:
+            context["aiScanReport"] = _scan_for_chat(data["scanReport"])
+        except ValueError:
+            return jsonify(success=False, message="Invalid scan report. Please analyze the image again."), 400
+    context_str = json.dumps(context, ensure_ascii=False)
+    if len(context_str) > 24000:
+        return jsonify(success=False, message="Report too long for chat."), 413
 
     try:
         response = get_therapist_response_simple(user_input=question, medical_context=context_str)

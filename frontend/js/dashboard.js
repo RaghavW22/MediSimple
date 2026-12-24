@@ -1114,6 +1114,23 @@
   const chatSend = document.getElementById('chatbotSend');
 
   if (chatTrigger && chatWidget) {
+    let scanReport = null;
+    const includeScan = document.getElementById('includeScan');
+    document.addEventListener('medisimple:scan', ({ detail }) => {
+      if (scanReport && !detail) {
+        chatBody.querySelectorAll('[data-scan]').forEach(el => el.remove());
+      }
+      scanReport = detail;
+      includeScan.checked = false;
+      document.getElementById('chatScanOption').hidden = !detail;
+      document.getElementById('chatScanName').textContent = detail?.modality || 'scan';
+    });
+    document.getElementById('askAboutScan').addEventListener('click', () => {
+      if (!scanReport) return;
+      includeScan.checked = true;
+      chatTrigger.click();
+    });
+
     chatTrigger.addEventListener('click', () => {
       chatWidget.classList.add('active');
       chatInput.focus();
@@ -1123,8 +1140,9 @@
       chatWidget.classList.remove('active');
     });
 
-    const addMessage = (text, sender) => {
+    const addMessage = (text, sender, report) => {
       const div = document.createElement('div');
+      if (report) div.dataset.scan = 'true';
       div.className = `chatbot-message ${sender}`;
       div.textContent = text;
       chatBody.appendChild(div);
@@ -1135,7 +1153,8 @@
       const question = chatInput.value.trim();
       if (!question) return;
 
-      addMessage(question, 'user');
+      const report = includeScan.checked ? scanReport : null;
+      addMessage(question, 'user', report);
       chatInput.value = '';
       chatInput.disabled = true;
       chatSend.disabled = true;
@@ -1149,8 +1168,9 @@
       try {
         const payload = {
           question: question,
-          context: activeData ? activeData.metrics : []
+          context: currentMode === 'live' && activeData ? activeData.metrics : []
         };
+        if (report) payload.scanReport = report;
         if (currentUser && currentUser.id) {
           payload.user_id = currentUser.id;
         }
@@ -1163,21 +1183,20 @@
 
         const json = await res.json();
 
-        chatBody.removeChild(loadingDiv);
-
+        if (report && report !== scanReport) return;
         if (json.success && json.answer) {
-          addMessage(json.answer, 'bot');
+          addMessage(json.answer, 'bot', report);
         } else {
           addMessage(`Error: ${json.message || 'Failed to get answer.'}`, 'error');
         }
       } catch (err) {
-        if (chatBody.contains(loadingDiv)) chatBody.removeChild(loadingDiv);
-        addMessage('Network error. Please make sure the backend is running.', 'error');
+        if (!report || report === scanReport) addMessage('Network error. Please try again.', 'error');
+      } finally {
+        loadingDiv.remove();
+        chatInput.disabled = false;
+        chatSend.disabled = false;
+        if (chatWidget.classList.contains('active')) chatInput.focus();
       }
-
-      chatInput.disabled = false;
-      chatSend.disabled = false;
-      chatInput.focus();
     };
 
     chatSend.addEventListener('click', handleSend);
