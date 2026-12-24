@@ -1115,19 +1115,14 @@
 
   if (chatTrigger && chatWidget) {
     let scanReport = null;
-    const includeScan = document.getElementById('includeScan');
     document.addEventListener('medisimple:scan', ({ detail }) => {
       if (scanReport && !detail) {
         chatBody.querySelectorAll('[data-scan]').forEach(el => el.remove());
       }
       scanReport = detail;
-      includeScan.checked = false;
-      document.getElementById('chatScanOption').hidden = !detail;
-      document.getElementById('chatScanName').textContent = detail?.modality || 'scan';
     });
     document.getElementById('askAboutScan').addEventListener('click', () => {
       if (!scanReport) return;
-      includeScan.checked = true;
       chatTrigger.click();
     });
 
@@ -1153,7 +1148,7 @@
       const question = chatInput.value.trim();
       if (!question) return;
 
-      const report = includeScan.checked ? scanReport : null;
+      const report = scanReport;
       addMessage(question, 'user', report);
       chatInput.value = '';
       chatInput.disabled = true;

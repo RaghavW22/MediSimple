@@ -1,7 +1,6 @@
 /**
  * js/radiology-analyzer.js
- * Modular X-Ray & CT Scan Analyzer (MedGemma Vision Pipeline)
- * Completely isolated from existing dashboard.js logic.
+ * X-ray and CT scan analyzer. Share the current report text with dashboard chat.
  */
 (function () {
   const API_BASE = '';
@@ -228,7 +227,9 @@
       if (data.success && data.analysis) {
         if (status) {
           status.style.color = "#16a34a";
-          status.textContent = "✓ Analysis complete using " + data.analysis.modelEngine;
+          status.textContent = data.analysis.modelEngine?.startsWith("Google MedGemma (")
+            ? "✓ Analysis complete using MedGemma"
+            : "✓ Analysis complete";
         }
         renderResults(data.analysis);
       } else {
