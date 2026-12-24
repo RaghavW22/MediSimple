@@ -31,43 +31,53 @@ class DeploymentTests(unittest.TestCase):
         app.testing = True
         cls.app, cls.db = app, db
 
-    @patch.dict(os.environ, XAI_API_KEY="test", XAI_MODEL="test-model")
+    @patch.dict(os.environ, GROQ_API_KEY="primary", GEMINI_API_KEY="backup")
     @patch("Chatbot.requests.post")
-    def test_grok_chat(self, post):
-        post.return_value.status_code = 200
+    def test_groq_chat(self, post):
         post.return_value.json.return_value = {
-            "status": "completed",
-            "output": [{"type": "reasoning"}, {"type": "message", "content": [
-                {"type": "output_text", "text": "Synthetic report answer"}]}],
+            "choices": [{"message": {"content": "Synthetic report answer"}}]
         }
         result = self.app.test_client().post("/api/chat", json={
             "question": "Explain my report", "scanReport": {"simpleExplanation": "Test pattern"}
         })
         self.assertEqual(result.json["answer"], "Synthetic report answer")
-        self.assertEqual(post.call_args.args[0], "https://api.x.ai/v1/responses")
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[0], "https://api.groq.com/openai/v1/chat/completions")
         kwargs = post.call_args.kwargs
-        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer test")
-        self.assertFalse(kwargs["json"]["store"])
-        self.assertIn("Test pattern", kwargs["json"]["input"][1]["content"])
+        self.assertEqual(kwargs["headers"], {"Authorization": "Bearer primary"})
+        self.assertIn("Test pattern", kwargs["json"]["messages"][1]["content"])
 
-    @patch.dict(os.environ, XAI_API_KEY="primary", GROQ_API_KEY="secondary")
+    @patch.dict(os.environ, GROQ_API_KEY="primary", GEMINI_API_KEY="backup", GEMINI_CHAT_MODEL="chat")
     @patch("Chatbot.requests.post")
-    def test_grok_quota_fallback(self, post):
+    def test_gemini_chat_fallback(self, post):
         primary = requests.Response()
-        primary.status_code = 403
-        primary._content = b'{"error":"No credits available"}'
+        primary.status_code = 429
         backup = requests.Response()
         backup.status_code = 200
-        backup._content = b'{"choices":[{"message":{"content":"Fallback answer"}}]}'
-        post.side_effect = [primary, backup]
-        response = self.app.test_client().post("/api/chat", json={
-            "question": "Explain", "scanReport": {"simpleExplanation": "Test pattern"}
-        })
-        self.assertEqual(response.json["answer"], "Fallback answer")
-        first, second = post.call_args_list
-        self.assertEqual(second.args[0], "https://api.groq.com/openai/v1/chat/completions")
-        self.assertEqual(second.kwargs["headers"]["Authorization"], "Bearer secondary")
-        self.assertEqual(first.kwargs["json"]["input"], second.kwargs["json"]["messages"])
+        backup._content = json.dumps({"candidates": [{"finishReason": "STOP", "content": {
+            "parts": [{"thought": True, "text": "hidden"}, {"text": "Fallback answer"}]
+        }}]}).encode()
+        for failure in [primary, requests.Timeout(), requests.ConnectionError()]:
+            post.reset_mock()
+            post.side_effect = [failure, backup]
+            response = self.app.test_client().post("/api/chat", json={
+                "question": "Explain", "scanReport": {"simpleExplanation": "Test pattern"}
+            })
+            self.assertEqual(response.json["answer"], "Fallback answer")
+            first, second = post.call_args_list
+            self.assertIn("/models/chat:generateContent", second.args[0])
+            self.assertEqual(second.kwargs["headers"], {"x-goog-api-key": "backup"})
+            messages = first.kwargs["json"]["messages"]
+            self.assertEqual(messages[1]["content"], second.kwargs["json"]["contents"][0]["parts"][0]["text"])
+            self.assertEqual(messages[0]["content"], second.kwargs["json"]["systemInstruction"]["parts"][0]["text"])
+
+    @patch.dict(os.environ, GROQ_API_KEY="primary", GEMINI_API_KEY="backup")
+    @patch("Chatbot.requests.post")
+    def test_no_fallback_on_refusal(self, post):
+        post.return_value.json.return_value = {"choices": [{"finish_reason": "content_filter"}]}
+        result = self.app.test_client().post("/api/chat", json={"question": "Test"})
+        self.assertEqual(result.status_code, 502)
+        post.assert_called_once()
 
     @patch("app.get_therapist_response_simple", return_value="Explanation")
     def test_scan_chat(self, chat):

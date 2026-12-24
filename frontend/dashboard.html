@@ -285,7 +285,7 @@
       <!-- Remediation Panel -->
       <div id="remediationPanel" style="background:var(--card-bg, #fff); border:1px solid var(--border); border-radius:20px; padding:24px; text-align:center; box-shadow:0 4px 15px rgba(0,0,0,0.05);">
          <h3 style="margin-bottom:10px;">Custom Diet & Meal Plan</h3>
-         <small>Generating a plan shares flagged lab values with xAI’s Grok and, if unavailable, Groq.</small>
+         <small>Generating a plan shares flagged lab values with Groq and, if unavailable, Google Gemini.</small>
          <p id="remediationText" style="color:var(--text-secondary, #666); font-size:14px; margin-bottom:20px;">Analyzing metrics to generate your tailored meal plan...</p>
          
          <div id="mealPlanDisplay" style="display:none; background:var(--off-white, #f8fafc); border:1px solid var(--border, #e2e8f0); border-radius:12px; padding:20px; font-size:14px; text-align:left; color:var(--text-secondary, #334155); margin-bottom:20px; white-space:pre-wrap; max-height:300px; overflow-y:auto; line-height:1.6;"></div>
@@ -358,7 +358,7 @@
       <div style="background:rgba(245,158,11,0.1); border:1px solid rgba(245,158,11,0.2); border-radius:8px; padding:10px; font-size:11px; color:#9a3412; margin-bottom:12px; line-height:1.4;">
         ⚠️ <strong>Medical Disclaimer:</strong> This AI assistant provides general information only. It is NOT a doctor and cannot provide medical advice or diagnosis. AI output may be inaccurate. Always consult a professional.
       </div>
-      <div class="chatbot-message bot">Ask about your labs or a scan report. Your questions and active lab values go to xAI’s Grok and, if unavailable, Groq.</div>
+      <div class="chatbot-message bot">Ask about your labs or a scan report. Your questions and active lab values go to Groq and, if unavailable, Google Gemini.</div>
     </div>
     <label id="chatScanOption" hidden style="padding:10px 16px;font-size:13px;line-height:1.5">
       <input id="includeScan" type="checkbox"> Include <strong id="chatScanName"></strong> report
