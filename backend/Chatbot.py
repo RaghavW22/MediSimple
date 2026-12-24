@@ -1,3 +1,4 @@
+import logging
 import os
 import requests
 from dotenv import load_dotenv
@@ -44,14 +45,26 @@ def get_therapist_response_simple(user_input, medical_context):
         "max_tokens": 600,
         "temperature": 0.3
     }
-    response = requests.post(BASE_URL, headers=headers, json=payload, timeout=30)
+    try:
+        response = requests.post(BASE_URL, headers=headers, json=payload, timeout=30)
+    except requests.RequestException as exc:
+        logging.warning("Chat connection failed: %s", type(exc).__name__)
+        raise
     if response.status_code != 200:
-        raise Exception(f"API Error {response.status_code}: {response.text}")
+        try:
+            code = response.json()["error"]["code"]
+        except (ValueError, KeyError, TypeError):
+            code = None
+        known = {"invalid_api_key", "rate_limit_exceeded", "model_not_found", "model_decommissioned",
+                 "organization_restricted", "permissions_error", "access_denied", "insufficient_quota"}
+        logging.warning("Chat provider HTTP %s reason=%s", response.status_code,
+                        code if isinstance(code, str) and code in known else "unknown")
+        raise RuntimeError("Chat provider unavailable")
     result = response.json()
     try:
         content = (result["choices"][0]["message"].get("content") or "").strip()
         if not content:
-            raise Exception(f"Model returned an empty response: {result}")
+            raise ValueError("Empty chat response")
         return content
     except (KeyError, IndexError) as e:
-        raise Exception(f"Unexpected response format: {result}") from e
+        raise ValueError("Unexpected chat response format") from e

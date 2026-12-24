@@ -226,6 +226,18 @@ def analyze_medical_scan(image_bytes, modality_hint="Auto-Detect"):
                 return result
             except requests.HTTPError as exc:
                 status = exc.response.status_code
+                if status in (400, 401, 403) and provider == "Gemini Vision":
+                    try:
+                        error = exc.response.json()["error"]
+                        reason = error.get("details", [{}])[0].get("reason")
+                        if "leaked" in error.get("message", "").lower():
+                            reason = "KEY_REPORTED_LEAKED"
+                    except (ValueError, TypeError, AttributeError, IndexError, KeyError):
+                        reason = None
+                    known = {"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_IP_ADDRESS_BLOCKED",
+                             "API_KEY_HTTP_REFERRER_BLOCKED", "KEY_REPORTED_LEAKED",
+                             "API_KEY_SERVICE_BLOCKED", "SERVICE_DISABLED", "CONSUMER_INVALID"}
+                    log.warning("Scan access failure: %s", reason if isinstance(reason, str) and reason in known else "unknown")
                 last = status
                 retry = status in (408, 429, 500, 502, 503, 504)
                 wait = exc.response.headers.get("Retry-After")
