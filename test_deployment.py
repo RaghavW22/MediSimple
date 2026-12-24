@@ -46,6 +46,12 @@ class DeploymentTests(unittest.TestCase):
         kwargs = post.call_args.kwargs
         self.assertEqual(kwargs["headers"], {"Authorization": "Bearer primary"})
         self.assertIn("Test pattern", kwargs["json"]["messages"][1]["content"])
+        self.assertIn("at most 50 words", kwargs["json"]["messages"][0]["content"])
+        self.assertEqual(kwargs["json"]["max_tokens"], 256)
+        self.app.test_client().post("/api/chat", json={"question": "Plan", "mode": "meal_plan"})
+        plan = post.call_args.kwargs["json"]
+        self.assertIn("seven-day", plan["messages"][0]["content"])
+        self.assertEqual(plan["max_tokens"], 600)
 
     @patch.dict(os.environ, GROQ_API_KEY="primary", GEMINI_API_KEY="backup", GEMINI_CHAT_MODEL="chat")
     @patch("Chatbot.requests.post")
@@ -67,6 +73,7 @@ class DeploymentTests(unittest.TestCase):
             first, second = post.call_args_list
             self.assertIn("/models/chat:generateContent", second.args[0])
             self.assertEqual(second.kwargs["headers"], {"x-goog-api-key": "backup"})
+            self.assertEqual(second.kwargs["json"]["generationConfig"]["maxOutputTokens"], 768)
             messages = first.kwargs["json"]["messages"]
             self.assertEqual(messages[1]["content"], second.kwargs["json"]["contents"][0]["parts"][0]["text"])
             self.assertEqual(messages[0]["content"], second.kwargs["json"]["systemInstruction"]["parts"][0]["text"])

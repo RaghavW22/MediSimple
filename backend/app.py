@@ -668,7 +668,9 @@ def api_chat():
         return jsonify(success=False, message="Report too long for chat."), 413
 
     try:
-        response = get_therapist_response_simple(user_input=question, medical_context=context_str)
+        response = get_therapist_response_simple(
+            user_input=question, medical_context=context_str, meal_plan=data.get("mode") == "meal_plan"
+        )
         return jsonify({"success": True, "answer": response})
     except Exception:
         return jsonify(success=False, message="Chat unavailable. Please try again later."), 502
